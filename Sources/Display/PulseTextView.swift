@@ -17,6 +17,13 @@ final class PulseTextView: NSView {
     /// Each piece's ink, from left to right, in points.
     private var ink: [(centre: Double, half: Double)] = []
     private var manners: [PulseMotion.Manner] = []
+    /// Where each piece starts in the text, in UTF-16.
+    private var starts: [Int] = []
+    /// How much more than usual this line moves, for lines that come again.
+    var emphasis = 1.0
+    private var wordEmphasis: [Double] = []
+    /// Pulled together and still, 0...1, while the band has stopped.
+    private var hold = 0.0
     private var trembleClock = 0.0
     private var drawnKey: Key?
     private var textWidth: CGFloat = 1
@@ -68,7 +75,16 @@ final class PulseTextView: NSView {
         self.content = content
         shadowHost.shadow = shadow
         redrawIfNeeded()
+        meetWords()
+    }
+
+    private func meetWords() {
         manners = PulseMotion.manners(count: pieces.count, seed: content.seed)
+        let text = content.text.string as NSString
+        let words = starts.indices.map { i in
+            text.substring(with: NSRange(location: starts[i], length: (i + 1 < starts.count ? starts[i + 1] : text.length) - starts[i]))
+        }
+        wordEmphasis = PulseMotion.emphasis(words: words)
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -81,7 +97,7 @@ final class PulseTextView: NSView {
         redrawIfNeeded()
     }
 
-    func restartGain() { gain = 0 }
+    func restartGain() { gain = 0; hold = 0 }
 
     // MARK: - Motion
 
@@ -97,7 +113,10 @@ final class PulseTextView: NSView {
         let amount = gain * strength
         // A line that arrives mid-burst joins it at once; one on its way out lets go
         let burstAmount = (burst?.size ?? 0) * (active ? strength : amount)
-        let resting = (amount == 0 || frame.isSilent) && burstAmount == 0
+        let isHeld = frame.isHeld && active && !reduceMotion && burstAmount == 0
+        hold += ((isHeld ? 1 : 0) - hold) * (1 - exp(-dt / (isHeld ? 0.07 : burstAmount > 0 ? 0.03 : 0.2)))
+        if hold < 0.005, !isHeld { hold = 0 }
+        let resting = (amount == 0 || frame.isSilent) && burstAmount == 0 && hold == 0
         if resting && isAtRest { return }
         isAtRest = resting
 
@@ -115,20 +134,30 @@ final class PulseTextView: NSView {
         } else {
             // The everyday shimmer stays small so groove and bursts stand out
             let lifts = PulseMotion.lifts(count: pieces.count, bands: frame.bands)
-            let groove = moving * frame.groove * (1 + 0.5 * frame.excitement)
+            let free = 1 - hold
+            let groove = moving * free * frame.groove * (1 + 0.5 * frame.excitement)
+            // What is not ska or punk keeps the gentle swing
+            let sure = min(1, frame.groove / 0.7)
+            let ska = frame.ska * sure, punk = frame.straight * sure * PulseMotion.drive(beatsPerSecond: frame.beatsPerSecond)
+            let swing = groove * max(0, 1 - ska - punk)
+            let step = moving * free * (1 + 0.5 * frame.excitement)
             trembleClock += dt * PulseMotion.tremblesPerBeat * (frame.beatsPerSecond > 0 ? frame.beatsPerSecond : PulseMotion.idlePace)
-            let trembling = moving * Double(frame.energy)
+            let trembling = moving * free * Double(frame.energy)
             var poses: [PulseMotion.Pose] = []
             for i in pieces.indices {
-                let manner = manners[i]
-                var pose = PulseMotion.Pose(y: PulseMotion.maxLift * 0.5 * lifts[i] * moving)
+                var manner = manners[i]
+                manner.size *= min(PulseMotion.mostEmphasis, emphasis * (i < wordEmphasis.count ? wordEmphasis[i] : 1))
+                var pose = PulseMotion.Pose(y: PulseMotion.maxLift * 0.5 * lifts[i] * moving * free)
                 func add(_ other: PulseMotion.Pose, _ share: Double) {
                     pose.x += other.x * share
                     pose.y += other.y * share
                 }
                 add(PulseMotion.tremble(manner, clock: trembleClock), trembling)
-                if groove > 0 {
-                    add(PulseMotion.groove(piece: i, of: pieces.count, beat: frame.beat, offbeat: frame.offbeat, manner: manner), groove)
+                if swing > 0 {
+                    add(PulseMotion.groove(piece: i, of: pieces.count, beat: frame.beat, offbeat: frame.offbeat, manner: manner), swing)
+                }
+                if ska > 0 {
+                    add(PulseMotion.skank(piece: i, beat: frame.beat, beatsPerSecond: frame.beatsPerSecond, manner: manner), step * ska)
                 }
                 // Sideways only into the space this word has; Chinese and Japanese leave little
                 let left = i > 0 ? ink[i].centre - ink[i].half - ink[i - 1].centre - ink[i - 1].half : em
@@ -160,10 +189,16 @@ final class PulseTextView: NSView {
                 if angle != 0 { transform = CATransform3DRotate(transform, angle, 0, 0, 1) }
                 piece.transform = transform
             }
-            let scale = 1 + PulseMotion.maxScale * 0.5 * Double(frame.bass) * moving
-            var transform = CATransform3DMakeScale(scale, scale, 1)
-            if groove > 0 {
-                let tilt = PulseMotion.tilt(beat: frame.beat, halfWidth: Double(textWidth / 2) / em) * groove
+            let scale = (1 + PulseMotion.maxScale * 0.5 * Double(frame.bass) * moving * free) * (1 - PulseMotion.holdShrink * hold * moving)
+            // The punk hit: the whole line down on every beat, flattened a little
+            let hit = punk * step * min(PulseMotion.mostEmphasis, emphasis)
+                * PulseMotion.press(beat: frame.beat, beatsPerSecond: frame.beatsPerSecond)
+            // Held still, the line shrinks towards its middle rather than its foot
+            let sink = -PulseMotion.punkHit * hit * em + (1 - scale) * Double(stage.bounds.height) / 2 * hold
+            var transform = CATransform3DMakeTranslation(0, sink, 0)
+            transform = CATransform3DScale(transform, scale, scale * (1 - PulseMotion.punkSquash * hit), 1)
+            if swing > 0 {
+                let tilt = PulseMotion.tilt(beat: frame.beat, halfWidth: Double(textWidth / 2) / em) * swing
                 transform = CATransform3DRotate(transform, tilt, 0, 0, 1)
             }
             stage.transform = transform
@@ -202,6 +237,7 @@ final class PulseTextView: NSView {
         defer { CATransaction.commit() }
         pieces.forEach { $0.removeFromSuperlayer() }
         pieces = []
+        starts = []
         ink = []
         glow.contents = nil
         stage.transform = CATransform3DIdentity
@@ -233,7 +269,7 @@ final class PulseTextView: NSView {
             let from = CGFloat(inked.first ?? left) / scale, to = CGFloat((inked.last ?? right - 1) + 1) / scale
             ink.append((centre: Double(from + to) / 2, half: Double(to - from) / 2))
         }
-        if manners.count != pieces.count { manners = PulseMotion.manners(count: pieces.count, seed: content.seed) }
+        meetWords()
         drawGlow(from: picture, scale: scale)
     }
 
@@ -284,15 +320,17 @@ final class PulseTextView: NSView {
         guard let first = (0..<width).first(where: { ink($0) > 0 }),
               let last = (0..<width).last(where: { ink($0) > 0 }) else { return [] }
         var cuts = [first]
-        let starts = PulseMotion.wordStarts(in: content.text.string).dropFirst().filter { $0 < shown }
-            .map { Int(((origin + CTLineGetOffsetForStringIndex(line, $0, nil)) * scale).rounded()) }.sorted()
-        for start in starts {
+        starts = [0]
+        let places = PulseMotion.wordStarts(in: content.text.string).dropFirst().filter { $0 < shown }
+            .map { (Int(((origin + CTLineGetOffsetForStringIndex(line, $0, nil)) * scale).rounded()), $0) }.sorted { $0.0 < $1.0 }
+        for (start, index) in places {
             let low = max(cuts.last! + reach, start - reach), high = min(last - reach, start + reach)
             guard low <= high else { continue }
             let best = (low...high).min { (ink($0), abs($0 - start)) < (ink($1), abs($1 - start)) }!
             // Better two characters moving together than one cut in half
             guard ink(best) < Int(content.em * scale * 0.06 * 255) else { continue }
             cuts.append(best)
+            starts.append(index)
         }
         cuts.append(last + 1)
         return cuts

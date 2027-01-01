@@ -209,6 +209,78 @@ extension PulseMotion {
         return -limit * cos(.pi * (beat - waveDelay / 2))
     }
 
+    // The sizes below are what shows at the default strength of 0.6, in em.
+    private static let shown = 1 / 0.6
+    static let chopUp = 0.16 * shown
+    static let chopDown = 0.05 * shown
+    static let skaPress = 0.03 * shown
+    static let punkHit = 0.11 * shown
+    static let punkSquash = 0.07 * shown
+    static let holdShrink = 0.07 * shown
+
+    /// 1 from just before the nearest moment between two beats until a little
+    /// after: up in 30 ms, there exactly on time, a short hold and down again.
+    static func chop(beat: Double, beatsPerSecond: Double) -> (amount: Double, count: Int) {
+        guard beatsPerSecond > 0 else { return (0, 0) }
+        func smooth(_ x: Double) -> Double { let t = min(1, max(0, x)); return t * t * (3 - 2 * t) }
+        // The one under way or coming up: each belongs to the time around it
+        let count = (beat - 0.5 + 0.03 * beatsPerSecond).rounded(.down)
+        let since = (beat - 0.5 - count) / beatsPerSecond
+        let rise = smooth((since + 0.03) / 0.03)
+        let fall = smooth((since - 0.14 / beatsPerSecond) / 0.07)
+        return (rise * (1 - fall), Int(count))
+    }
+
+    /// 1 on the beat, gone well before the next, with a 25 ms approach.
+    static func press(beat: Double, beatsPerSecond: Double) -> Double {
+        let phase = beat - beat.rounded(.down)
+        let approach = max(0, 1 - (1 - phase) / max(0.01, 0.025 * beatsPerSecond))
+        return max(exp(-7 * phase), approach)
+    }
+
+    /// Ska: the line gives a little on the beat, and between beats the words jump
+    /// like a dancer's feet, odd and even in turn. All leave the ground together.
+    static func skank(piece: Int, beat: Double, beatsPerSecond: Double, manner: Manner = Manner()) -> Pose {
+        let chop = chop(beat: beat, beatsPerSecond: beatsPerSecond)
+        let isUp = (chop.count + piece) % 2 == 0
+        let reach = chop.amount * (isUp ? chopUp : -chopDown) * manner.size
+        let press = skaPress * press(beat: beat, beatsPerSecond: beatsPerSecond) * (1 - chop.amount)
+        return Pose(x: reach * sin(manner.angle), y: reach * cos(manner.angle) - press)
+    }
+
+    /// How much of the punk hit a tempo deserves: none for a slow song.
+    static func drive(beatsPerSecond: Double) -> Double { min(1, max(0, (beatsPerSecond * 60 - 110) / 40)) }
+
+    /// Fast in, dead stop.
+    static let arrival = 0.18
+    static let arrivalCurve: (Float, Float, Float, Float) = (0.16, 1, 0.3, 1)
+
+    static let repeatStep = 0.15
+    static let mostEmphasis = 1.4
+
+    /// A line that came before in the song moves a little more each time.
+    static func emphasis(of index: Int, in lines: [String]) -> Double {
+        guard lines.indices.contains(index) else { return 1 }
+        let line = bare(lines[index])
+        guard line.count >= 2 else { return 1 }
+        let before = lines[..<index].filter { bare($0) == line }.count
+        return min(mostEmphasis, 1 + repeatStep * Double(before))
+    }
+
+    /// The same for a word sung several times in a row.
+    static func emphasis(words: [String]) -> [Double] {
+        var run = 0
+        return words.indices.map { i in
+            let word = bare(words[i])
+            run = i > 0 && !word.isEmpty && word == bare(words[i - 1]) ? run + 1 : 0
+            return min(mostEmphasis, 1 + repeatStep * Double(run))
+        }
+    }
+
+    private static func bare(_ text: String) -> String {
+        String(text.lowercased().filter { $0.isLetter || $0.isNumber })
+    }
+
     static let burstSeconds = 0.6
     static let burstReach = 0.5   // em
     static let burstScale = 0.25

@@ -535,7 +535,7 @@ class OverlayWindow: NSWindow {
         syncKaraokeMasks()
     }
 
-    private func resizeToFit(currentText: String, nextText: String, animated: Bool) {
+    private func resizeToFit(currentText: String, nextText: String, animated: Bool, duration: TimeInterval? = nil) {
         let theme = ThemeManager.shared.theme
 
         // Bar mode stays full-width
@@ -557,7 +557,7 @@ class OverlayWindow: NSWindow {
         let newFrame = NSRect(origin: newOrigin, size: NSSize(width: targetWidth, height: layout.height))
 
         if animated {
-            frameAnimator.animate(from: frame, to: newFrame, duration: theme.animationDuration)
+            frameAnimator.animate(from: frame, to: newFrame, duration: duration ?? theme.animationDuration)
         } else {
             frameAnimator.cancel()
             setFrame(newFrame, display: true)
@@ -892,8 +892,10 @@ class OverlayWindow: NSWindow {
 
     // MARK: - Lyrics Display
 
-    /// - Parameter seed: decides how each word of this line moves
-    func updateLyrics(current: String, next: String, isLyric: Bool = true, seed: UInt64 = 0) {
+    /// - Parameters:
+    ///   - seed: decides how each word of this line moves
+    ///   - emphasis: how much more than usual they move
+    func updateLyrics(current: String, next: String, isLyric: Bool = true, seed: UInt64 = 0, emphasis: Double = 1) {
         showsLyric = isLyric
         lineSeed = seed
         let theme = ThemeManager.shared.theme
@@ -906,6 +908,13 @@ class OverlayWindow: NSWindow {
             }
             endInterlude(restoring: nil)
             sweep = nil
+
+            // With the music on, a new line shoots in and stops dead
+            let curve = PulseMotion.arrivalCurve
+            let isQuick = pulseViewA != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let duration = isQuick ? min(PulseMotion.arrival, theme.animationDuration) : theme.animationDuration
+            let timing = isQuick ? CAMediaTimingFunction(controlPoints: curve.0, curve.1, curve.2, curve.3)
+                : CAMediaTimingFunction(name: .easeInEaseOut)
 
             let incomingLabel = useA ? currentLabelB : currentLabelA
             let activeTop = useA ? currentTopA! : currentTopB!
@@ -937,7 +946,7 @@ class OverlayWindow: NSWindow {
             showPulseText(in: incomingLabel)
             (incomingLabel === currentLabelA ? pulseViewA : pulseViewB)?.restartGain()
             lineHasArrived = true
-            resizeToFit(currentText: current, nextText: next, animated: theme.transitionStyle != .none)
+            resizeToFit(currentText: current, nextText: next, animated: theme.transitionStyle != .none, duration: duration)
 
             // Reset karaoke fill on the incoming label to start from 0
             if let mask = incomingLabel.layer?.mask as? CAGradientLayer {
@@ -966,8 +975,8 @@ class OverlayWindow: NSWindow {
                 contentView?.layoutSubtreeIfNeeded()
                 isAnimating = true
                 NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = theme.animationDuration
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    ctx.duration = duration
+                    ctx.timingFunction = timing
                     activeLabel.animator().alphaValue = 0
                     incomingLabel.animator().alphaValue = 1
                 } completionHandler: { [weak self] in
@@ -980,8 +989,8 @@ class OverlayWindow: NSWindow {
                 contentView?.layoutSubtreeIfNeeded()
                 isAnimating = true
                 NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = theme.animationDuration
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    ctx.duration = duration
+                    ctx.timingFunction = timing
                     ctx.allowsImplicitAnimation = true
                     activeTop.constant = restY - slideDistance
                     activeLabel.animator().alphaValue = 0
@@ -1004,8 +1013,8 @@ class OverlayWindow: NSWindow {
 
                 isAnimating = true
                 CATransaction.begin()
-                CATransaction.setAnimationDuration(theme.animationDuration)
-                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+                CATransaction.setAnimationDuration(duration)
+                CATransaction.setAnimationTimingFunction(timing)
                 CATransaction.setCompletionBlock { [weak self] in
                     activeLabel.layer?.setAffineTransform(.identity)
                     self?.isAnimating = false
@@ -1020,8 +1029,8 @@ class OverlayWindow: NSWindow {
 
                 // Animate alpha via NSAnimationContext (works with animator proxy)
                 NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = theme.animationDuration
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    ctx.duration = duration
+                    ctx.timingFunction = timing
                     activeLabel.animator().alphaValue = 0
                     incomingLabel.animator().alphaValue = 1
                 }
@@ -1033,8 +1042,8 @@ class OverlayWindow: NSWindow {
                 contentView?.layoutSubtreeIfNeeded()
                 isAnimating = true
                 NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = theme.animationDuration
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    ctx.duration = duration
+                    ctx.timingFunction = timing
                     ctx.allowsImplicitAnimation = true
                     activeTop.constant = restY - slideDistance * 2
                     activeLabel.animator().alphaValue = 0
@@ -1048,6 +1057,7 @@ class OverlayWindow: NSWindow {
 
             useA.toggle()
         }
+        (useA ? pulseViewA : pulseViewB)?.emphasis = emphasis
 
         if nextLyricLabel.stringValue != next {
             let activeLabel = useA ? currentLabelA : currentLabelB

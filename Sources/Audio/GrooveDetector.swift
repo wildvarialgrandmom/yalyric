@@ -16,8 +16,24 @@ final class GrooveDetector {
     /// picked up again sooner, and its dotted relatives are taken for it.
     static let memory = 60.0
 
+    /// What the band is playing over the beat.
+    enum Feel { case unsure, ska, straight }
+    static let skaEnter = 0.55
+    static let skaExit = 0.30
+    /// How much of the guitar band's hits must fall between the beats.
+    static let chopShare = 0.55...0.75
+    /// Chops must be at least this strong next to the loudest hit on a beat...
+    static let chopPresence = 0.15
+    /// ...and not come with a snare's body, as in double-time punk.
+    static let snareShare = 0.40...0.60
+    static let straightAfter = 1.5
+
     private let stepRate: Double
     private let capacity: Int
+    private var chops: [Float] = []
+    private var bodies: [Float] = []
+    private var straightFor = 0.0
+    private var feel = Feel.unsure
     private var low: [Float] = []
     private var mid: [Float] = []
     private var stepsSinceEstimate = 0
@@ -30,6 +46,10 @@ final class GrooveDetector {
     /// How far off the predicted beats have been lately, in beats. A wrong tempo
     /// can repeat well, but its beats wander.
     private var wander = 0.25
+    /// A tempo that repeats well but whose beats never settle, set aside for a while.
+    private var rejected: (period: Double, age: Double)?
+    private var unsettledFor = 0.0
+    private var halvedFor = 0.0
     private var flips: [Double] = []  // seconds ago
     private var wasBetween = false
     static let steadyWander = 0.10
@@ -44,7 +64,12 @@ final class GrooveDetector {
     private(set) var period: Double?
     /// Counts beats; whole numbers fall on the beat.
     private(set) var beat = 0.0
-    /// 0 when the guitars and snare land on the beat, 1 when they land between.
+    /// 0...1 each, changing over at a beat; what is left of 1 is "unsure".
+    private(set) var ska = 0.0
+    private(set) var straight = 0.0
+    private var settledFeel = Feel.unsure
+    /// 0 when the guitars play on the beat or straight through, 1 when they
+    /// play between the beats.
     private(set) var offbeat = 0.0
 
     var tempo: Double? { period.map { 60 / $0 } }
@@ -62,15 +87,27 @@ final class GrooveDetector {
         capacity = Int(Self.historySeconds * stepRate)
     }
 
-    func step(low lowOnset: Float, mid midOnset: Float) {
+    /// - Parameters:
+    ///   - chopOnset: the guitar band; nil when it was not measured apart
+    ///   - bodyOnset: the snare's low end
+    func step(low lowOnset: Float, mid midOnset: Float, chop chopOnset: Float? = nil, body bodyOnset: Float = 0) {
         low.append(lowOnset)
         mid.append(midOnset)
+        chops.append(chopOnset ?? midOnset)
+        bodies.append(bodyOnset)
         if low.count >= capacity * 2 {
             low.removeFirst(low.count - capacity)
             mid.removeFirst(mid.count - capacity)
+            chops.removeFirst(chops.count - capacity)
+            bodies.removeFirst(bodies.count - capacity)
         }
         let dt = 1 / stepRate
+        let beatBefore = beat
         if let period { beat += dt / period }
+        if beat.rounded(.down) != beatBefore.rounded(.down) || !isGrooving { settledFeel = isGrooving ? feel : .unsure }
+        ska += ((settledFeel == .ska ? 1 : 0) - ska) * (1 - exp(-dt / 0.12))
+        straight += ((settledFeel == .straight ? 1 : 0) - straight) * (1 - exp(-dt / 0.12))
+        if let age = rejected?.age { rejected = age < 10 ? (rejected!.period, age + dt) : nil }
         if let age = remembered?.age { remembered = age < Self.memory ? (remembered!.period, age + dt) : nil }
 
         stepsSinceEstimate += 1
@@ -122,7 +159,8 @@ final class GrooveDetector {
             guard score > 0 else { continue }
             let octaves = log2(60 * stepRate / l / Self.likelyTempo)
             score *= exp(-0.5 * pow(octaves / 0.6, 2))
-            if let period, abs(l / stepRate / period - 1) < 0.06 { score *= 1.2 }
+            if let rejected, abs(l / stepRate / rejected.period - 1) < 0.05 { score *= 0.4 }
+            else if let period, abs(l / stepRate / period - 1) < 0.06 { score *= 1.2 }
             if score > best.score { best = (lag, score) }
         }
         let background = max(0, match[shortest...longest].sorted()[(longest - shortest) / 2])
@@ -193,11 +231,19 @@ final class GrooveDetector {
                 remembered = period.map { ($0, 0) }
             }
         } else {
+            unsettledFor = confidence >= Self.enterConfidence && steady && wander >= Self.steadyWander ? unsettledFor + interval
+                : steadyFor > 1 ? 0 : unsettledFor
+            if unsettledFor >= 2, let period {
+                rejected = (period, 0)
+                unsettledFor = 0
+            }
             steadyFor = confidence >= Self.enterConfidence && steady && wander < Self.steadyWander ? steadyFor + interval : 0
             if steadyFor >= (isReturning ? 0.75 : Self.enterAfter) {
                 isGrooving = true
                 weakFor = 0
                 rivalFor = 0
+                unsettledFor = 0
+                halvedFor = 0
                 phaseErrors = []
             }
         }
@@ -251,15 +297,71 @@ final class GrooveDetector {
             if phaseDisagreements >= 8 { beat += error * 0.25 }
         }
 
-        func hit(_ centre: Double) -> Double {
-            [-2.0, -1, 0, 1, 2].map { shift in
-                comb(mids, (centre + shift + lag).truncatingRemainder(dividingBy: lag))
-            }.max()!
+        // Chops at a quarter and three quarters of the beat, none halfway: this
+        // is ska at twice the tempo
+        let isHalved = isGrooving && 120 / period <= 210
+            && measureOffbeat(offset: offset, lag: lag / 2) > 0.7
+        halvedFor = isHalved ? halvedFor + Self.historySeconds / 24 : 0
+        if halvedFor >= 2 {
+            halvedFor = 0
+            self.period = period / 2
+            beat *= 2
+            return
         }
-        let on = hit(offset), off = hit(offset + lag / 2)
-        let share = on + off > 0 ? off / (on + off) : 0
-        let found = min(1, max(0, (share - 0.55) / 0.25))
-        offbeat += (found - offbeat) * 0.3
+        offbeat += (measureOffbeat(offset: offset, lag: lag) - offbeat) * 0.3
+        decideFeel()
+    }
+
+    /// A ska guitar plays between every two beats. Kick and snare are louder but
+    /// take turns on the beats, so the chops are compared with the *weaker* of
+    /// two neighbouring beats. Straight eighths are as strong there as between.
+    private func measureOffbeat(offset: Double, lag: Double) -> Double {
+        let bar = lag * 2  // two beats
+        /// Hits at two places a beat apart, above what goes on all the time.
+        func hits(_ values: [Float], at place: Double) -> (weak: Double, strong: Double, usual: Double) {
+            func comb(_ start: Double) -> Double {
+                var sum = 0.0, weight = 1.0, total = 0.0
+                var back = start.truncatingRemainder(dividingBy: bar)
+                if back < 0 { back += bar }
+                while Int(back) + 1 < values.count {
+                    let i = values.count - 1 - Int(back), fraction = back - back.rounded(.down)
+                    sum += (Double(values[i]) * (1 - fraction) + Double(values[i - 1]) * fraction) * weight
+                    total += weight
+                    weight *= 0.81
+                    back += bar
+                }
+                return sum / max(total, 1e-9)
+            }
+            let usual = (0..<Int(bar)).reduce(0) { $0 + comb(Double($1)) } / Double(Int(bar))
+            func near(_ centre: Double) -> Double { max(0, [-2.0, -1, 0, 1, 2].map { comb(centre + $0) }.max()! - usual) }
+            let one = near(place), other = near(place + lag)
+            return (min(one, other), max(one, other), usual)
+        }
+        let guitars = Array(chops.suffix(capacity)), snares = Array(bodies.suffix(capacity))
+        let on = hits(guitars, at: offset), off = hits(guitars, at: offset + lag / 2)
+        guard off.weak > Self.chopPresence * on.strong, off.weak > 0.5 * off.usual, off.weak > 1e-6 else { return 0 }
+        let found = Self.ramp(off.weak / (off.weak + on.weak), Self.chopShare)
+        let bodyOn = hits(snares, at: offset).strong, bodyOff = hits(snares, at: offset + lag / 2).weak
+        let snare = bodyOn + bodyOff > 1e-6 ? bodyOff / (bodyOn + bodyOff) : 0
+        return found * (1 - Self.ramp(snare, Self.snareShare))
+    }
+
+    private func decideFeel() {
+        let interval = Self.historySeconds / 24
+        let isPlain = isGrooving && confidence >= Self.enterConfidence * 0.8 && offbeat < Self.skaExit
+        straightFor = isPlain ? straightFor + interval : 0
+        switch feel {
+        case _ where !isGrooving: feel = .unsure
+        case .ska: if offbeat < Self.skaExit { feel = .unsure }
+        case .unsure, .straight:
+            if offbeat > Self.skaEnter { feel = .ska }
+            else if straightFor >= Self.straightAfter { feel = .straight }
+            else if confidence < Self.exitConfidence { feel = .unsure }
+        }
+    }
+
+    private static func ramp(_ value: Double, _ range: ClosedRange<Double>) -> Double {
+        min(1, max(0, (value - range.lowerBound) / (range.upperBound - range.lowerBound)))
     }
 
     /// The strong beat landing now on a beat, now exactly between two, again and

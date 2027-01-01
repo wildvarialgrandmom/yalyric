@@ -78,6 +78,41 @@ struct TestSong {
         }
     }
 
+    enum Style: CaseIterable { case ska, loudSka, eighths, dBeat, doubleTime, fourOnTheFloor }
+
+    /// Whole bands at one tempo. `loudSka` buries the guitar under kick, snare and noise.
+    mutating func band(_ style: Style, from start: Double, to end: Double, tempo: Double, gain: Double = 1) {
+        let eighth = 30 / tempo
+        var time = start, count = 0
+        if style == .loudSka { hiss(start, end - start, 0.02) }
+        while time < end - 0.01 {
+            let isBeat = count % 2 == 0, beat = count / 2
+            switch style {
+            case .ska, .loudSka:
+                let drums = gain * (style == .loudSka ? 1.6 : 1)
+                if isBeat { if beat % 2 == 0 { kick(time, 0.5 * drums) } else { kick(time, 0.3 * drums); snare(time, 0.35 * drums) } }
+                else { chop(time, 0.22 * gain) }
+                hat(time, 0.04 * gain)
+            case .eighths:
+                if isBeat { if beat % 2 == 0 { kick(time, 0.5 * gain) } else { snare(time, 0.35 * gain) } }
+                chop(time, 0.22 * gain)
+            case .dBeat:
+                if [0, 3, 5].contains(count % 8) { kick(time) }
+                if count % 4 == 2 { snare(time) }
+                chop(time, 0.15)
+            case .doubleTime:
+                if isBeat { kick(time) } else { snare(time) }
+                chop(time, 0.12)
+            case .fourOnTheFloor:
+                if isBeat { kick(time) }
+                if count % 4 == 2 { snare(time, 0.2) }
+                hat(time, 0.06)
+            }
+            time += eighth
+            count += 1
+        }
+    }
+
     /// Drums at half the speed, as when a punk song opens up: the beat is the same.
     mutating func halfTime(from start: Double, to end: Double, tempo: Double) {
         let beat = 60 / tempo
@@ -118,6 +153,8 @@ struct Listening {
     var tempo = 0.0
     var confidence = 0.0
     var offbeat = 0.0
+    var ska = 0.0
+    var straight = 0.0
     var loudestGroove = 0.0
     /// Seconds spent in burst passages.
     var exploding = 0.0
@@ -145,6 +182,8 @@ struct Listening {
                 tempo = engine.groove.tempo ?? 0
                 confidence = engine.groove.confidence
                 offbeat = engine.groove.offbeat
+                ska = engine.groove.ska
+                straight = engine.groove.straight
                 if let trueTempo, let grooveStart, now > grooveStart + 2 {
                     let error = engine.frame.beat - now * trueTempo / 60
                     beatErrors.append(error - error.rounded())
@@ -176,6 +215,45 @@ final class GrooveTests: XCTestCase {
         XCTAssertLessThan(heard.offbeat, 0.2)
         XCTAssertEqual(heard.bursts.count, 0)
         XCTAssertLessThan(heard.beatErrors.map(abs).max() ?? 1, 0.03 * 110 / 60)
+    }
+
+    func testOnlySkaIsSka() {
+        for tempo in [120.0, 172, 185, 204] {
+            for style in TestSong.Style.allCases {
+                var song = TestSong(seconds: 12)
+                song.band(style, from: 0, to: 12, tempo: tempo)
+                let heard = Listening(song)
+                let isSka = style == .ska || style == .loudSka
+                XCTAssertEqual(heard.ska, isSka ? 1 : 0, accuracy: 0.05)
+                XCTAssertEqual(heard.straight, isSka ? 0 : 1, accuracy: 0.05)
+            }
+        }
+    }
+
+    func testSkaGivesWayToPunkAndBack() {
+        let beat = 60 / 172.0
+        var song = TestSong(seconds: 30)
+        song.band(.ska, from: 0, to: 28 * beat, tempo: 172)
+        song.band(.eighths, from: 28 * beat, to: 56 * beat, tempo: 172)
+        song.band(.ska, from: 56 * beat, to: 30, tempo: 172)
+        let engine = AudioPulseEngine(sampleRate: TestSong.rate)
+        var changes: [(Double, String)] = []
+        var previous = AudioPulseFrame.silent
+        for start in stride(from: 0, to: song.samples.count - 480, by: 480) {
+            engine.feed(Array(song.samples[start..<(start + 480)]))
+            let frame = engine.frame
+            // Nothing jumps
+            XCTAssertLessThan(abs(frame.ska - previous.ska), 0.1)
+            XCTAssertLessThan(frame.ska + frame.straight, 1.001)
+            let name = frame.ska > 0.5 ? "ska" : frame.straight > 0.5 ? "straight" : ""
+            if !name.isEmpty, name != changes.last?.1 { changes.append((Double(start) / TestSong.rate, name)) }
+            previous = frame
+        }
+        XCTAssertEqual(changes.map(\.1), ["ska", "straight", "ska"])
+        if changes.count == 3 {
+            XCTAssertLessThan(changes[1].0 - 28 * beat, 5)
+            XCTAssertLessThan(changes[2].0 - 56 * beat, 5)
+        }
     }
 
     func testFastPunk() {
@@ -363,6 +441,102 @@ final class GrooveTests: XCTestCase {
         XCTAssertLessThan(odd.y, PulseMotion.hop / 4)
         XCTAssertGreaterThan(PulseMotion.groove(piece: 1, of: 8, beat: 1.5, offbeat: 1).y, PulseMotion.hop * 0.75)
         XCTAssertEqual(PulseMotion.groove(piece: 0, of: 8, beat: 0.5, offbeat: 0).y, 0, accuracy: 0.001)
+    }
+
+    func testFeetLandOnTheOffbeat() {
+        for bpm in [95.0, 172, 204] {
+            let bps = bpm / 60
+            func up(_ seconds: Double, _ piece: Int = 0) -> Double {
+                PulseMotion.skank(piece: piece, beat: 100.5 + seconds * bps, beatsPerSecond: bps).y
+            }
+            // Full height exactly on time, as it shows at the default strength
+            XCTAssertEqual(up(0) * 0.6, 0.16, accuracy: 0.002)
+            XCTAssertEqual(up(0, 1) * 0.6, -0.05, accuracy: 0.002)
+            XCTAssertLessThan(abs(up(-0.031)) * 0.6, 0.03)
+            XCTAssertLessThan(abs(up(0.14 / bps + 0.071)) * 0.6, 0.03)
+            // The other foot next time
+            XCTAssertLessThan(up(1 / bps), 0)
+            XCTAssertGreaterThan(up(1 / bps, 1), PulseMotion.chopUp * 0.9)
+        }
+        // Whatever their manner, all words leave together
+        for manner in PulseMotion.manners(count: 20, seed: 9) {
+            XCTAssertEqual(PulseMotion.skank(piece: 0, beat: 0.5, beatsPerSecond: 3, manner: manner).y,
+                           PulseMotion.chopUp * manner.size * cos(manner.angle), accuracy: 1e-9)
+        }
+    }
+
+    func testStepsNeverJump() {
+        for bps in [1.5, 2.87, 3.4] {
+            var last = (PulseMotion.skank(piece: 0, beat: 0, beatsPerSecond: bps).y, PulseMotion.press(beat: 0, beatsPerSecond: bps))
+            for i in 1..<4000 {
+                let beat = Double(i) / 1000 * bps
+                let now = (PulseMotion.skank(piece: 0, beat: beat, beatsPerSecond: bps).y, PulseMotion.press(beat: beat, beatsPerSecond: bps))
+                XCTAssertLessThan(abs(now.0 - last.0), 0.03)
+                XCTAssertLessThan(abs(now.1 - last.1), 0.06)
+                last = now
+            }
+        }
+    }
+
+    func testRepeatsMoveMore() {
+        let lines = ["One two", "Something else", "one, two!", "ONE TWO", "one two", "one two", "", ""]
+        XCTAssertEqual(PulseMotion.emphasis(of: 0, in: lines), 1)
+        XCTAssertEqual(PulseMotion.emphasis(of: 2, in: lines), 1.15, accuracy: 0.001)
+        XCTAssertEqual(PulseMotion.emphasis(of: 3, in: lines), 1.3, accuracy: 0.001)
+        XCTAssertEqual(PulseMotion.emphasis(of: 5, in: lines), 1.4, accuracy: 0.001)
+        XCTAssertEqual(PulseMotion.emphasis(of: 7, in: lines), 1)
+        XCTAssertEqual(PulseMotion.emphasis(of: -1, in: lines), 1)
+        let words = PulseMotion.emphasis(words: ["go ", "Go, ", "go! ", "now ", "go"])
+        for (word, expected) in zip(words, [1, 1.15, 1.3, 1, 1]) { XCTAssertEqual(word, expected, accuracy: 0.001) }
+    }
+
+    /// When does the line hold still?
+    private func holds(_ song: TestSong) -> [(from: Double, to: Double)] {
+        let engine = AudioPulseEngine(sampleRate: TestSong.rate)
+        var found: [(from: Double, to: Double)] = []
+        for start in stride(from: 0, to: song.samples.count - 480, by: 480) {
+            engine.feed(Array(song.samples[start..<(start + 480)]))
+            let now = Double(start + 480) / TestSong.rate
+            guard engine.frame.isHeld else { continue }
+            if let last = found.last, now - last.to < 0.03 { found[found.count - 1].to = now } else { found.append((now, now)) }
+        }
+        return found
+    }
+
+    func testHoldsOnlyWhenTheBandStopsDead() {
+        func song(_ finish: (inout TestSong) -> Void) -> TestSong {
+            var song = TestSong(seconds: 18)
+            song.hiss(0, 10, 0.05)
+            song.band(.eighths, from: 0, to: 10, tempo: 172)
+            finish(&song)
+            return song
+        }
+        // Stops for most of a second over ringing strings, then comes back
+        let back = holds(song { $0.pad(9.5, 1.3, 0.006); $0.hiss(10.8, 7.2, 0.05); $0.band(.eighths, from: 10.8, to: 18, tempo: 172) })
+        XCTAssertEqual(back.count, 1)
+        if let hold = back.first {
+            XCTAssertEqual(hold.from, 10.25, accuracy: 0.2)
+            XCTAssertEqual(hold.to, 10.83, accuracy: 0.1)
+        }
+        // Never comes back: lets go by itself
+        for hold in holds(song { $0.pad(9.5, 8.5, 0.006) }) { XCTAssertLessThan(hold.to - 10, 2.4) }
+        // A pause is dead silence
+        for hold in holds(song { _ in }) { XCTAssertLessThan(hold.to - hold.from, 0.1) }
+        // A quiet start, a fade-out and plain drums are no stops
+        var quiet = TestSong(seconds: 10)
+        quiet.pad(0, 10, 0.05)
+        XCTAssertEqual(holds(quiet).count, 0)
+        var fading = TestSong(seconds: 16)
+        fading.band(.eighths, from: 0, to: 8, tempo: 172)
+        for i in 0..<23 {
+            fading.band(.eighths, from: 8.02 + Double(i) * 0.3488, to: 8.02 + Double(i + 1) * 0.3488, tempo: 172, gain: pow(0.75, Double(i)))
+        }
+        XCTAssertEqual(holds(fading).count, 0)
+        for style in TestSong.Style.allCases {
+            var steady = TestSong(seconds: 10)
+            steady.band(style, from: 0, to: 10, tempo: 172)
+            XCTAssertEqual(holds(steady).count, 0)
+        }
     }
 
     func testWordsStayOnTheBeatForAWholeSong() {

@@ -23,6 +23,8 @@ final class AudioPulseEngine {
     private var window = [Float](repeating: 0, count: AudioPulseAnalyzer.fftSize)
     private var lowMean: Float = 0
     private var midMean: Float = 0
+    private var chopMean: Float = 0
+    private var bodyMean: Float = 0
     private var sinceBurst = Double.infinity
     private var burstCount = 0
     private var events: [Event] = []
@@ -74,8 +76,11 @@ final class AudioPulseEngine {
         let onset = samples == nil ? (low: 0, mid: 0, all: 0) : analyzer.onset
         lowMean += (onset.low - lowMean) * Float(1 - exp(-dt / 0.3))
         midMean += (onset.mid - midMean) * Float(1 - exp(-dt / 0.3))
+        chopMean += (analyzer.chop - chopMean) * Float(1 - exp(-dt / 0.3))
+        bodyMean += (analyzer.body - bodyMean) * Float(1 - exp(-dt / 0.3))
         let wasGrooving = groove.isGrooving
-        groove.step(low: max(0, onset.low - lowMean), mid: max(0, onset.mid - midMean))
+        groove.step(low: max(0, onset.low - lowMean), mid: max(0, onset.mid - midMean),
+                    chop: max(0, analyzer.chop - chopMean), body: max(0, analyzer.body - bodyMean))
         if groove.isGrooving != wasGrooving {
             events.append(groove.isGrooving ? .groove(tempo: groove.tempo ?? 0, offbeat: groove.offbeat) : .grooveEnded(offbeat: groove.offbeat, phaseError: groove.phaseError))
         }
@@ -93,7 +98,8 @@ final class AudioPulseEngine {
 
         if let trace {
             trace(String(format: "%.4f %.4f %.4f %.3f %.1f %d ", onset.low, onset.mid, onset.all,
-                         groove.confidence, groove.tempo ?? 0, groove.isGrooving ? 1 : 0) + bursts.summary)
+                         groove.confidence, groove.tempo ?? 0, groove.isGrooving ? 1 : 0) + bursts.summary
+                  + String(format: " %.4f %.4f", analyzer.chop, analyzer.body))
         }
 
         // The glow follows loudness slowly: at 180 BPM the raw level would flicker
@@ -103,8 +109,11 @@ final class AudioPulseEngine {
         next.beat = groove.beat
         next.beatsPerSecond = groove.period.map { 1 / $0 } ?? 0
         next.offbeat = groove.offbeat
+        next.ska = groove.ska
+        next.straight = groove.straight
         next.isExploding = bursts.isExploding
         next.accentCount = bursts.accents
+        next.isHeld = samples != nil && bursts.isStopped && groove.amount > 0.3
         next.excitement = bursts.isExploding ? 1 : sinceBurst > Self.burstAfterglow + 1 ? 0
             : min(1, max(0, Self.burstAfterglow + 1 - sinceBurst))
         next.burstCount = burstCount

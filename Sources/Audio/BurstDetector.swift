@@ -26,6 +26,12 @@ final class BurstDetector {
     static let passageFade = 1.0
     static let longestPassage = 15.0
 
+    /// A stop is worth holding still for after this long, but not for ever; and
+    /// below this level it is a pause or the end rather than a band's stop.
+    static let holdAfter = 0.08
+    static let longestHold = 2.0
+    static let holdFloor = -65.0       // dB
+
     private let stepRate: Double
     private let recent: Int            // steps in "now"
     private let before: Int            // steps in "the last few seconds"
@@ -40,6 +46,11 @@ final class BurstDetector {
     private var sinceBurst = Double.infinity
     private var stoppedFor = 0.0
     private var soundFor = 0.0
+    private var lastLoud = -Double.infinity
+    private var isSudden = false
+
+    /// Whether the band has just stopped dead and may come back any moment.
+    private(set) var isStopped = false
     /// Gaps between drum hits are stops too; a real one is longer than those.
     private var gaps: [(end: Double, length: Double)] = []
     private var sinceStop = Double.infinity
@@ -69,6 +80,8 @@ final class BurstDetector {
         sinceBurst = .infinity
         stoppedFor = 0
         soundFor = 0
+        lastLoud = -.infinity
+        isStopped = false
         gaps = []
         sinceStop = .infinity
         loud = -90
@@ -130,6 +143,7 @@ final class BurstDetector {
                 loud = longLevels.sorted()[Int(Double(longLevels.count - 1) * 0.9)]
             }
         }
+        isStopped = false
         guard levels.count > Int(stepRate) else { return false }
 
         // Near the top, so a kick every other beat still counts as usual
@@ -137,7 +151,10 @@ final class BurstDetector {
         guard usual > -50 else { return false }  // a song starting is not a burst
 
         // A sudden stop: remember how long it lasted until the band comes back
+        if instant > usual - 5 { lastLoud = elapsed }
         if instant < usual - Self.stopDepth {
+            // A fade-out takes its time getting here
+            if stoppedFor == 0 { isSudden = elapsed - lastLoud < 0.2 }
             stoppedFor += dt
             let usualGap = gaps.map(\.length).max() ?? 0
             if stoppedFor >= max(Self.stopLength, usualGap * 2) { sinceStop = 0 }
@@ -153,6 +170,11 @@ final class BurstDetector {
             }
             gaps.removeAll { elapsed - $0.end > 8 }
         }
+
+        // Gaps between drum hits are no stops
+        let ordinaryGap = gaps.map(\.length).max() ?? 0
+        isStopped = isSudden && elapsed > Self.quietAfterReset && instant > Self.holdFloor
+            && stoppedFor >= max(Self.holdAfter, ordinaryGap * 1.3) && stoppedFor < Self.longestHold
 
         let isNewStab = noteStab(level: level, usual: usual)
         let sincePrevious = stabs.count > 1 ? elapsed - stabs[stabs.count - 2].time : .infinity

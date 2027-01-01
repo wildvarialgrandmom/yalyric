@@ -20,6 +20,12 @@ struct AudioPulseFrame: Equatable {
     var offbeat: Double = 0
     /// 1 right after a burst, fading over a few seconds.
     var excitement: Double = 0
+    /// How surely the guitars chop between the beats, or the band drives
+    /// straight ahead: 0...1 each, never both at once.
+    var ska = 0.0
+    var straight = 0.0
+    /// The band has stopped dead in the middle of a groove.
+    var isHeld = false
     /// The song is in a passage that stays explosive, not just one hit.
     var isExploding = false
     /// Goes up by one when the whole band hits again inside that passage.
@@ -69,6 +75,13 @@ final class AudioPulseAnalyzer {
     private(set) var amplitudes = [Float](repeating: 0, count: bandCount)
     /// How much louder the spectrum got since the last step, on a log scale.
     private(set) var onset: (low: Float, mid: Float, all: Float) = (0, 0, 0)
+    /// Sudden sound where a guitar's upstroke lives, and where a snare's body does.
+    /// Measured in plain amplitude, so a quiet hi-hat does not pass for a guitar.
+    private(set) var chop: Float = 0
+    private(set) var body: Float = 0
+    static let chopRange: ClosedRange<Float> = 1000...5000
+    static let bodyRange: ClosedRange<Float> = 150...300
+    private var lastAmplitudes = [Float](repeating: 0, count: fftSize / 2)
     private var logSpectrum = [Float](repeating: 0, count: fftSize / 2)
     private var hasSpectrum = false
 
@@ -108,6 +121,8 @@ final class AudioPulseAnalyzer {
             raw[Self.bandCount + 1] = rms
         } else {
             hasSpectrum = false
+            chop = 0
+            body = 0
         }
 
         let step = Float(max(0, min(0.1, dt)))
@@ -153,12 +168,19 @@ final class AudioPulseAnalyzer {
         var sums: (low: Float, mid: Float, all: Float) = (0, 0, 0)
         var counts: (low: Float, mid: Float, all: Float) = (0, 0, 0)
         let last = min(power.count - 1, Int(8000 / binWidth))
+        chop = 0
+        body = 0
         for bin in 1...max(1, last) {
-            let now = log(1 + 1000 * sqrt(power[bin]))
+            let amplitude = sqrt(power[bin])
+            let jump = hasSpectrum ? max(0, amplitude - lastAmplitudes[bin]) : 0
+            lastAmplitudes[bin] = amplitude
+            let now = log(1 + 1000 * amplitude)
             let rise = hasSpectrum ? max(0, now - logSpectrum[bin]) : 0
             logSpectrum[bin] = now
             let frequency = Float(bin) * binWidth
             sums.all += rise; counts.all += 1
+            if Self.chopRange.contains(frequency) { chop += jump }
+            if Self.bodyRange.contains(frequency) { body += jump }
             if frequency >= 40, frequency <= 150 { sums.low += rise; counts.low += 1 }
             if frequency >= 1500, frequency <= 6000 { sums.mid += rise; counts.mid += 1 }
         }
