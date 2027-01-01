@@ -80,6 +80,7 @@ struct Theme: Equatable {
             && lhs.audioPulseEnabled == rhs.audioPulseEnabled
             && lhs.audioPulseStrength == rhs.audioPulseStrength
             && lhs.audioBurstEnabled == rhs.audioBurstEnabled
+            && lhs.audioPulseOffset == rhs.audioPulseOffset
     }
 
     // Typography
@@ -115,6 +116,9 @@ struct Theme: Equatable {
     var audioPulseEnabled: Bool = false
     var audioPulseStrength: CGFloat = 0.6
     var audioBurstEnabled: Bool = true
+    /// Milliseconds the motion comes after the sound; negative for before.
+    var audioPulseOffset: CGFloat = 0
+    static let audioPulseOffsets: ClosedRange<CGFloat> = -150...150
 
     // Layout
     var overlayPosition: OverlayPosition = .bottomCenter
@@ -258,6 +262,7 @@ class ThemeManager: ObservableObject {
         d.set(Double(theme.fillEdgeWidth), forKey: "theme.fillEdgeWidth")
         d.set(theme.audioPulseEnabled, forKey: "theme.audioPulseEnabled")
         d.set(Double(theme.audioPulseStrength), forKey: "theme.audioPulseStrength")
+        d.set(Double(theme.audioPulseOffset), forKey: "theme.audioPulseOffset")
         d.set(theme.audioBurstEnabled, forKey: "theme.audioBurstEnabled")
         d.set(Double(theme.shadowBlurRadius), forKey: "theme.shadowBlurRadius")
         d.set(Double(theme.shadowOffsetX), forKey: "theme.shadowOffsetX")
@@ -321,6 +326,8 @@ class ThemeManager: ObservableObject {
         if d.object(forKey: "theme.audioBurstEnabled") != nil {
             t.audioBurstEnabled = d.bool(forKey: "theme.audioBurstEnabled")
         }
+        let offset = CGFloat(d.double(forKey: "theme.audioPulseOffset"))
+        t.audioPulseOffset = min(Theme.audioPulseOffsets.upperBound, max(Theme.audioPulseOffsets.lowerBound, offset))
         if d.object(forKey: "theme.audioPulseStrength") != nil {
             t.audioPulseStrength = CGFloat(min(1, max(0, d.double(forKey: "theme.audioPulseStrength"))))
         }
@@ -348,6 +355,7 @@ class ThemeManager: ObservableObject {
             newTheme.audioPulseEnabled = theme.audioPulseEnabled
             newTheme.audioPulseStrength = theme.audioPulseStrength
             newTheme.audioBurstEnabled = theme.audioBurstEnabled
+            newTheme.audioPulseOffset = theme.audioPulseOffset
             newTheme.karaokeFillEnabled = theme.karaokeFillEnabled
             newTheme.fillEdgeWidth = theme.fillEdgeWidth
             theme = newTheme

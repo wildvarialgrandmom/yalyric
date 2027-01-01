@@ -539,6 +539,116 @@ final class GrooveTests: XCTestCase {
         }
     }
 
+    func testWordsHaveWeight() {
+        func check(_ words: [String], _ expected: [Double], japanese: Bool = false, line: UInt = #line) {
+            let weights = PulseMotion.weights(words: words, inJapanese: japanese)
+            XCTAssertEqual(weights.count, expected.count)
+            for (weight, value) in zip(weights, expected) { XCTAssertEqual(weight, value, accuracy: 0.001) }
+        }
+        check(["夜空", "に", "ギター", "を", "走る"], [1.18, 0.90, (1.08 * 2 + 1) / 3, 0.90, 1.04])
+        // A line without kana is Japanese if the song is
+        check(["東京", "夜空"], [1.18, 1.18], japanese: true)
+        check(["东京", "夜空"], [1.1, 1.1])
+        check(["觉得", "你", "的", "好", "吗"], [1.1, 1.1, 0.88, 1.1, 0.88])
+        check(["a ", "little ", "LOUD ", "wonderful ", "of ", "I "], [0.88, 1, 1.2, 1.2, 0.88, 1])
+        check(["ALL ", "IN ", "CAPITALS"], [1, 1, 1.2])
+        check(["don't ", "stop!"], [1, 1.22])
+        check(["나는 ", "자전거를 ", "타"], [1, 1.18, 1])
+        check(["혼자"], [1])
+        check(["🎸", "123 ", "…"], [1, 1, 1])
+        XCTAssertEqual(PulseMotion.weights(words: [], inJapanese: false).count, 0)
+    }
+
+    func testWordsStayBelowTheTop() {
+        for room in [0.0, 3, 14, 40] {
+            var last = -10.0
+            for wanted in stride(from: -10.0, through: 60, by: 0.5) {
+                let lift = PulseMotion.lift(wanted, room: room)
+                XCTAssertLessThan(lift, room + 0.001)
+                XCTAssertLessThan(last, lift + 0.001)
+                if wanted <= room / 2 { XCTAssertEqual(lift, wanted) }
+                last = lift
+            }
+        }
+        XCTAssertEqual(PulseMotion.lift(0, room: -2), -2)
+        XCTAssertEqual(PulseMotion.lift(20, room: .infinity), 20)
+    }
+
+    func testStampLandsHardAndSettles() {
+        XCTAssertEqual(PulseMotion.stampHeight(0), 1)
+        let path = stride(from: 0, through: 0.5, by: 0.001).map(PulseMotion.stampHeight)
+        XCTAssertEqual(path.min()!, -0.1, accuracy: 0.005)
+        // Down in an eighth of a second, close to rest by 0.3s
+        XCTAssertLessThan(path[130], 0)
+        XCTAssertLessThan(path[300...].map(abs).max()!, 0.03)
+        for (a, b) in zip(path, path.dropFirst()) { XCTAssertLessThan(abs(a - b), 0.02) }
+        for words in [1, 2, 5, 12, 40] {
+            let stamp = PulseMotion.Stamp(words: words, lasting: 4)
+            XCTAssertLessThan(stamp.stagger * Double(words - 1), 0.2401)
+            XCTAssertLessThan(stamp.stagger, 0.0501)
+            XCTAssertEqual(PulseMotion.Stamp(words: words, lasting: 1.2).stagger, 0)
+        }
+        XCTAssertLessThan(PulseMotion.Stamp(words: 9, lasting: 1.6).stagger * 8, 0.17)
+    }
+
+    func testStrongMotionStaysWithinItsShare() {
+        var budget = StrongMotionBudget()
+        var fulls = 0, most = 0.0
+        // Small ones every second and a big one every ten, for five minutes
+        for step in 0..<30_000 {
+            budget.advance(0.01)
+            if step % 100 == 50 { _ = budget.take(StrongMotionBudget.smallCost) }
+            if step % 1000 == 0, budget.take(StrongMotionBudget.fullCost, isFull: true) { fulls += 1 }
+            most = max(most, budget.used)
+        }
+        XCTAssertLessThan(most, 15.001)
+        XCTAssertGreaterThan(most, 11)
+        XCTAssertEqual(fulls, 30)
+        // A long stop uses it up a frame at a time and then lets go
+        var stop = StrongMotionBudget()
+        var held = 0
+        for _ in 0..<3000 { stop.advance(0.01); if stop.take(0.01) { held += 1 } }
+        XCTAssertEqual(Double(held) * 0.01, 12, accuracy: 0.05)
+        XCTAssertTrue(stop.take(StrongMotionBudget.fullCost, isFull: true))
+        // All is forgotten a minute later
+        for _ in 0..<7000 { stop.advance(0.01) }
+        XCTAssertEqual(stop.used, 0, accuracy: 0.001)
+    }
+
+    func testMomentsOnlyComeLater() {
+        var queue = MomentQueue()
+        func shown(_ now: Double, bursts: Int, held: Bool = false, delay: Double) -> AudioPulseFrame {
+            var frame = AudioPulseFrame.silent
+            frame.burstCount = bursts
+            frame.isHeld = held
+            queue.pass(&frame, now: now, delay: delay)
+            return frame
+        }
+        XCTAssertEqual(shown(0, bursts: 1, delay: 0).burstCount, 1)
+        XCTAssertEqual(shown(1, bursts: 2, delay: 0.15).burstCount, 1)
+        XCTAssertEqual(shown(1.1, bursts: 2, held: true, delay: 0.15).burstCount, 1)
+        let later = shown(1.16, bursts: 2, held: true, delay: 0.15)
+        XCTAssertEqual(later.burstCount, 2)
+        XCTAssertFalse(later.isHeld)
+        XCTAssertTrue(shown(1.26, bursts: 2, held: true, delay: 0.15).isHeld)
+        // Moving the slider back does not leave anything stuck
+        XCTAssertEqual(shown(2, bursts: 3, delay: 0.15).burstCount, 2)
+        XCTAssertEqual(shown(2.01, bursts: 3, delay: 0).burstCount, 3)
+    }
+
+    func testTheBeatCanComeEarlyOrLate() {
+        for offset in [-0.15, 0, 0.15] {
+            var clock = BeatClock(), frame = AudioPulseFrame.silent
+            frame.groove = 1
+            frame.beatsPerSecond = 3
+            for i in 0..<300 {
+                frame.beat = Double(i) / 60 * 3
+                clock.advance(to: frame, lead: -offset, dt: 1 / 60.0)
+            }
+            XCTAssertEqual(clock.beat - frame.beat, -offset * 3, accuracy: 0.01)
+        }
+    }
+
     func testWordsStayOnTheBeatForAWholeSong() {
         for manner in PulseMotion.manners(count: 20, seed: 5) {
             // Ten minutes at 172 BPM: the swing still peaks within its own small delay

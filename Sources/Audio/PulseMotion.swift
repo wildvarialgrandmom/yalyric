@@ -130,6 +130,15 @@ extension PulseMotion {
         return Pose(x: along * sin(manner.angle), y: along * cos(manner.angle))
     }
 
+    /// Keeps a word below the top of the window. Up to half the room nothing
+    /// changes; above, it gets closer and closer to the edge without reaching it.
+    static func lift(_ wanted: Double, room: Double) -> Double {
+        let free = max(0, room) / 2
+        guard wanted > free else { return min(wanted, room) }
+        guard free > 0 else { return room }
+        return free + free * (1 - exp(-(wanted - free) / free))
+    }
+
     /// Moves words apart just enough that none touch, working outwards from the
     /// middle, and keeps the line between `low` and `high`.
     /// - Parameters:
@@ -325,4 +334,127 @@ extension PulseMotion {
         hash = (hash ^ (hash >> 27)) &* 0x94d0_49bb_1331_11eb
         return Double((hash ^ (hash >> 31)) >> 12) / Double(1 << 51) - 1
     }
+}
+
+// MARK: - Heavy and light words
+
+extension PulseMotion {
+    /// The most any word moves compared with a plain one, all reasons together.
+    static let mostSize = 1.5
+
+    /// How much each word weighs, for the size of its movement only. Judged by
+    /// script and shape: kanji carry meaning, particles and "of" hardly any.
+    /// - Parameter inJapanese: whether the song is, since a line of kanji alone does not tell
+    static func weights(words: [String], inJapanese: Bool) -> [Double] {
+        let isJapanese = inJapanese || words.contains(where: hasKana)
+        func letters(_ word: String) -> String { String(word.filter { $0.isLetter }) }
+        func isLatin(_ word: String) -> Bool {
+            let letters = letters(word)
+            return !letters.isEmpty && letters.unicodeScalars.allSatisfy { $0.value < 0x250 || $0.properties.isDiacritic }
+        }
+        func isCapitals(_ word: String) -> Bool {
+            let letters = letters(word)
+            return letters.count >= 2 && letters == letters.uppercased()
+        }
+        func isHangul(_ word: String) -> Bool { word.unicodeScalars.contains { (0xAC00...0xD7AF).contains($0.value) } }
+        func longest(_ isOne: (String) -> Bool, atLeast: Int) -> Int? {
+            var best: Int?
+            for i in words.indices where isOne(words[i]) && letters(words[i]).count >= atLeast {
+                if best == nil || letters(words[i]).count > letters(words[best!]).count { best = i }
+            }
+            return best
+        }
+        let longestLatin = longest(isLatin, atLeast: 6)
+        let hanguls = words.filter(isHangul).count
+        let longestHangul = hanguls > 1 ? longest(isHangul, atLeast: 2) : nil
+        // Where everything is in capitals, capitals say nothing
+        let capitalsStandOut = words.contains { isLatin($0) && $0.contains(where: \.isLowercase) }
+
+        return words.indices.map { i in
+            let word = words[i]
+            var weight: Double
+            if isLatin(word) {
+                let letters = letters(word)
+                weight = i == longestLatin || (capitalsStandOut && isCapitals(word)) ? 1.20
+                    : letters.count <= 2 && letters == letters.lowercased() ? 0.88 : 1
+            } else if isHangul(word) {
+                weight = i == longestHangul ? 1.18 : 1
+            } else {
+                weight = isJapanese ? japanese(word) : chinese(word)
+            }
+            if word.contains(where: { "!?！？‼⁉".contains($0) }) { weight = max(weight, 1.22) }
+            return weight
+        }
+    }
+
+    static func hasKana(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value) }
+    }
+
+    /// Each character's weight, averaged over the word.
+    private static func japanese(_ word: String) -> Double {
+        mean(word) { scalar in
+            switch scalar.value {
+            case 0x3041...0x3096: return 0.90
+            case 0x30A1...0x30FA: return 1.08
+            case 0x30FC: return 1
+            default: return isHan(scalar) ? 1.18 : 1
+            }
+        }
+    }
+
+    private static func chinese(_ word: String) -> Double {
+        let characters = word.unicodeScalars.filter(isHan)
+        return mean(word) { scalar in
+            guard isHan(scalar) else { return 1 }
+            if "啊呢吗嗎吧呀啦哦嘛".unicodeScalars.contains(scalar) { return 0.88 }
+            // These are particles only on their own: 觉得, 经过 and 土地 are not
+            return characters.count == 1 && "的了着著过過得地".unicodeScalars.contains(scalar) ? 0.88 : 1.1
+        }
+    }
+
+    private static func isHan(_ scalar: Unicode.Scalar) -> Bool {
+        LineFillPacing.isIdeographOrKana(scalar) && scalar.value >= 0x3400 && !(0xAC00...0xD7AF).contains(scalar.value)
+    }
+
+    private static func mean(_ word: String, _ weight: (Unicode.Scalar) -> Double) -> Double {
+        let scalars = word.unicodeScalars.filter(\.properties.isAlphabetic)
+        return scalars.isEmpty ? 1 : scalars.reduce(0) { $0 + weight($1) } / Double(scalars.count)
+    }
+}
+
+// MARK: - Stamped lines
+
+extension PulseMotion {
+    /// In a burst passage a new line is stamped on, word by word.
+    struct Stamp: Equatable {
+        var time: TimeInterval = 0
+        /// From one word to the next.
+        var stagger: TimeInterval
+
+        init(words: Int, lasting: TimeInterval) {
+            // A line that is soon gone must be readable at once
+            let total = lasting < 1.5 ? 0 : min(longestStagger, lasting * 0.1)
+            stagger = words > 1 ? min(0.05, total / Double(words - 1)) : 0
+        }
+
+        func cost(words: Int) -> TimeInterval { stagger * Double(max(0, words - 1)) + 0.3 }
+        func isOver(words: Int) -> Bool { time >= stagger * Double(max(0, words - 1)) + stampSeconds }
+    }
+
+    static let longestStagger = 0.24
+    static let stampSeconds = 0.45
+    static let stampDrop = 0.30    // em
+    static let stampScale = 0.18
+
+    /// 1 in the air, 0 landed: a spring of stiffness 480 and damping 26, which
+    /// goes through by a tenth and comes back.
+    static func stampHeight(_ time: TimeInterval) -> Double {
+        guard time > 0 else { return 1 }
+        guard time < stampSeconds else { return 0 }
+        let decay = 13.0, pace = (480 - decay * decay).squareRoot()
+        return exp(-decay * time) * (cos(pace * time) + decay / pace * sin(pace * time))
+    }
+
+    static func stampOpacity(_ time: TimeInterval) -> Double { min(1, max(0, time / 0.04)) }
 }

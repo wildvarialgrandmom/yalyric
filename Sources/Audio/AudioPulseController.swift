@@ -22,9 +22,8 @@ final class AudioPulseController: NSObject, ObservableObject {
     private var engine = AudioPulseEngine(sampleRate: 48000)
     private var clock = BeatClock()
     private var outputLatency: TimeInterval = 0
-    /// Bursts waiting for the speakers to catch up.
-    private var heldBursts: [(due: CFTimeInterval, count: Int)] = []
-    private var shownBursts = 0
+    /// What was heard live, waiting for the speakers to catch up.
+    private var moments = MomentQueue()
     private var stopLinkAction: (() -> Void)?  // `CADisplayLink` is macOS 14 and the app runs on 13
     private weak var linkedView: NSView?
     private var lastTick: CFTimeInterval = 0
@@ -83,8 +82,7 @@ final class AudioPulseController: NSObject, ObservableObject {
             engine = AudioPulseEngine(sampleRate: rate)
             engine.trace = openTrace()
             outputLatency = latency
-            heldBursts = []
-            shownBursts = 0
+            moments = MomentQueue()
             cursor = 0
             hasHeard = false
             silence.restarted(at: CACurrentMediaTime())
@@ -149,16 +147,13 @@ final class AudioPulseController: NSObject, ObservableObject {
         for event in engine.takeEvents() { note(event) }
 
         var frame = engine.frame
-        clock.advance(to: frame, lead: Self.pipelineDelay - outputLatency, dt: dt)
+        // Later than the sound, as the user has set it; negative for earlier
+        let offset = Double(ThemeManager.shared.theme.audioPulseOffset) / 1000
+        let wait = outputLatency - Self.pipelineDelay + offset
+        // The beat is predicted, so it can also come early; the rest only late
+        clock.advance(to: frame, lead: -wait, dt: dt)
         frame.beat = clock.beat
-        if frame.burstCount != (heldBursts.last?.count ?? shownBursts) {
-            heldBursts.append((now + max(0, outputLatency - Self.pipelineDelay), frame.burstCount))
-        }
-        while let next = heldBursts.first, next.due <= now {
-            shownBursts = next.count
-            heldBursts.removeFirst()
-        }
-        frame.burstCount = shownBursts
+        moments.pass(&frame, now: now, delay: max(0, wait))
 
         let moving = onFrame?(frame, dt) ?? false
         if !isListening, frame.isSilent, !moving {
@@ -221,6 +216,30 @@ final class AudioPulseController: NSObject, ObservableObject {
             }
             if retry { tap.rebuild() }
         }
+    }
+}
+
+/// Holds back what the detectors hear as it happens: bursts, hits and stops.
+struct MomentQueue {
+    private struct Moment: Equatable {
+        var bursts = 0, accents = 0
+        var isExploding = false, isHeld = false
+    }
+
+    private var waiting: [(due: TimeInterval, moment: Moment)] = []
+    private var shown = Moment()
+
+    mutating func pass(_ frame: inout AudioPulseFrame, now: TimeInterval, delay: TimeInterval) {
+        let heard = Moment(bursts: frame.burstCount, accents: frame.accentCount, isExploding: frame.isExploding, isHeld: frame.isHeld)
+        if heard != (waiting.last?.moment ?? shown) { waiting.append((now + delay, heard)) }
+        while let next = waiting.first, min(next.due, now + delay) <= now {
+            shown = next.moment
+            waiting.removeFirst()
+        }
+        frame.burstCount = shown.bursts
+        frame.accentCount = shown.accents
+        frame.isExploding = shown.isExploding
+        frame.isHeld = shown.isHeld
     }
 }
 

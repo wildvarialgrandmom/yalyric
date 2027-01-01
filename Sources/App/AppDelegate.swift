@@ -551,7 +551,12 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuBarController?.updateSource(lyricsManager.currentLyrics?.source, isSynced: isSynced)
         let seed = PulseMotion.seed(track: track!.id, line: index)
         let emphasis = PulseMotion.emphasis(of: index, in: lines.map(\.text))
-        forEachOverlay { $0.updateLyrics(current: currentLine, next: secondLine, seed: seed, emphasis: emphasis) }
+        let inJapanese = lines.contains { PulseMotion.hasKana($0.text) }
+        let lasting = lines.indices.contains(index) && index + 1 < lines.count ? lines[index + 1].time - lines[index].time : .infinity
+        forEachOverlay {
+            $0.updateLyrics(current: currentLine, next: secondLine, seed: seed, emphasis: emphasis,
+                            inJapanese: inJapanese, lasting: lasting)
+        }
         let isPlaying = playerManager.isPlaying
         forEachOverlay { $0.updateFill(syncEngine.lineFill, isPlaying: isPlaying) }
         menuBarController?.updateProgress(syncEngine.progress)

@@ -415,6 +415,19 @@ struct AppearanceTab: View {
                             displayMultiplier: 100
                         )
                         Toggle("Burst effects", isOn: $themeManager.theme.audioBurstEnabled)
+                        LabeledSlider(
+                            label: "Timing",
+                            value: Binding(
+                                get: { themeManager.theme.audioPulseOffset },
+                                set: { themeManager.theme.audioPulseOffset = ($0 / 10).rounded() * 10 + 0 }
+                            ),
+                            range: Theme.audioPulseOffsets,
+                            format: "%+.0f ms",
+                            valueWidth: 52
+                        )
+                        Text("Move left if the words dance late, right if they dance early. Bursts are heard live, so they can only be delayed. The lyrics' own timing stays the same.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         Text("The current line sways to a clear beat and bursts when the song explodes. Spotify's sound is analysed in memory and never recorded.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -635,6 +648,7 @@ struct LabeledSlider: View {
     let range: ClosedRange<CGFloat>
     let format: String
     var displayMultiplier: CGFloat = 1
+    var valueWidth: CGFloat = 44
 
     var body: some View {
         HStack {
@@ -645,7 +659,7 @@ struct LabeledSlider: View {
             Text(String(format: format, value * displayMultiplier))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(width: 44, alignment: .trailing)
+                .frame(width: valueWidth, alignment: .trailing)
         }
     }
 }

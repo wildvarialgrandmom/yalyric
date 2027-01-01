@@ -22,11 +22,17 @@ final class PulseTextView: NSView {
     /// How much more than usual this line moves, for lines that come again.
     var emphasis = 1.0
     private var wordEmphasis: [Double] = []
+    private var weights: [Double] = []
+    /// The line dropping in word by word, if it is.
+    private var stamp: PulseMotion.Stamp?
     /// Pulled together and still, 0...1, while the band has stopped.
     private var hold = 0.0
     private var trembleClock = 0.0
     private var drawnKey: Key?
     private var textWidth: CGFloat = 1
+    /// From the top of the view down to the ink, and the ink's height, in points.
+    private var inkTop = 0.0
+    private var inkHeight = 0.0
     private var content = Content(text: NSAttributedString(), color: .white, em: 24, letterSpacing: 0)
 
     /// Fades the motion in after a line change and out when it no longer applies.
@@ -39,6 +45,7 @@ final class PulseTextView: NSView {
         var em: CGFloat
         var letterSpacing: CGFloat
         var seed: UInt64 = 0
+        var inJapanese = false
     }
 
     private struct Key: Equatable {
@@ -85,6 +92,7 @@ final class PulseTextView: NSView {
             text.substring(with: NSRange(location: starts[i], length: (i + 1 < starts.count ? starts[i + 1] : text.length) - starts[i]))
         }
         wordEmphasis = PulseMotion.emphasis(words: words)
+        weights = PulseMotion.weights(words: words, inJapanese: content.inJapanese)
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -97,17 +105,44 @@ final class PulseTextView: NSView {
         redrawIfNeeded()
     }
 
-    func restartGain() { gain = 0; hold = 0 }
+    func restartGain() { gain = 0; hold = 0; endStamp() }
+
+    var wordCount: Int { pieces.count }
+    var isStamping: Bool { stamp != nil }
+
+    /// Hides the words and lets them drop in one after another.
+    func start(_ stamp: PulseMotion.Stamp) {
+        self.stamp = stamp
+        isAtRest = false
+        showStamp()
+    }
+
+    private func endStamp() {
+        guard stamp != nil else { return }
+        stamp = nil
+        showStamp()
+    }
+
+    /// Pieces may be cut anew at any moment, so this sets all of them.
+    private func showStamp() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (i, piece) in pieces.enumerated() {
+            piece.opacity = stamp.map { Float(PulseMotion.stampOpacity($0.time - Double(i) * $0.stagger)) } ?? 1
+        }
+        CATransaction.commit()
+    }
 
     // MARK: - Motion
 
     /// - Parameters:
     ///   - active: whether this line should be moving at all
+    ///   - headroom: free space above this view within the window, in points
     ///   - burst: the running burst, if any
     ///   - fill: the label mask's current gradient stops and the unit range they
     ///     span, or nil when the whole line counts as sung
     func advance(_ frame: AudioPulseFrame, dt: TimeInterval, active: Bool, strength: Double, reduceMotion: Bool,
-                 burst: PulseMotion.Burst?, fill: (locations: [NSNumber], text: CGRect)?) {
+                 headroom: CGFloat = .infinity, burst: PulseMotion.Burst?, fill: (locations: [NSNumber], text: CGRect)?) {
         let step = dt / 0.25
         gain = active ? min(1, gain + step) : max(0, gain - step)
         let amount = gain * strength
@@ -116,7 +151,12 @@ final class PulseTextView: NSView {
         let isHeld = frame.isHeld && active && !reduceMotion && burstAmount == 0
         hold += ((isHeld ? 1 : 0) - hold) * (1 - exp(-dt / (isHeld ? 0.07 : burstAmount > 0 ? 0.03 : 0.2)))
         if hold < 0.005, !isHeld { hold = 0 }
-        let resting = (amount == 0 || frame.isSilent) && burstAmount == 0 && hold == 0
+        if stamp != nil {
+            stamp!.time += dt
+            if reduceMotion || stamp!.isOver(words: pieces.count) { stamp = nil }
+            showStamp()
+        }
+        let resting = (amount == 0 || frame.isSilent) && burstAmount == 0 && hold == 0 && stamp == nil
         if resting && isAtRest { return }
         isAtRest = resting
 
@@ -127,7 +167,7 @@ final class PulseTextView: NSView {
         let em = Double(content.em)
         let moving = resting || reduceMotion ? 0 : amount
         let bursting = resting || reduceMotion ? 0 : burstAmount
-        if moving == 0 && bursting == 0 {
+        if moving == 0 && bursting == 0 && stamp == nil {
             pieces.forEach { $0.transform = CATransform3DIdentity }
             stage.transform = CATransform3DIdentity
             glow.transform = CATransform3DIdentity
@@ -146,7 +186,10 @@ final class PulseTextView: NSView {
             var poses: [PulseMotion.Pose] = []
             for i in pieces.indices {
                 var manner = manners[i]
-                manner.size *= min(PulseMotion.mostEmphasis, emphasis * (i < wordEmphasis.count ? wordEmphasis[i] : 1))
+                if i < wordEmphasis.count {
+                    manner.size *= min(PulseMotion.mostEmphasis, emphasis * wordEmphasis[i]) * weights[i]
+                }
+                manner.size = min(PulseMotion.mostSize, manner.size)
                 var pose = PulseMotion.Pose(y: PulseMotion.maxLift * 0.5 * lifts[i] * moving * free)
                 func add(_ other: PulseMotion.Pose, _ share: Double) {
                     pose.x += other.x * share
@@ -174,6 +217,16 @@ final class PulseTextView: NSView {
                     pose.scale += (thrown.scale - 1) * bursting * size
                     pose.angle += thrown.angle * bursting * size
                 }
+                if let stamp {
+                    let since = stamp.time - Double(i) * stamp.stagger
+                    // A word still to come must not push those that have landed
+                    let height = since <= 0 ? 0 : PulseMotion.stampHeight(since) * min(1.2, strength / 0.6) * min(1.25, manner.size)
+                    pose.y += PulseMotion.stampDrop * height
+                    pose.scale += PulseMotion.stampScale * height * min(1, em / max(1, 2 * ink[i].half))
+                }
+                // The shadow and the line's own swelling need a little too
+                let above = Double(headroom) + inkTop - 3 - (pose.scale - 1) * inkHeight / 2
+                pose.y = PulseMotion.lift(pose.y * em, room: above) / em
                 poses.append(pose)
             }
             // No word may touch the next, nor leave the window, which would cut it off
@@ -207,7 +260,9 @@ final class PulseTextView: NSView {
 
         // A burst lights the glow once and lets it die away
         let flash = burst.map { !$0.flashes ? 0 : exp(-4 * $0.time) * min(1, $0.time / 0.05) } ?? 0
-        glow.opacity = resting ? 0 : Float(min(0.6, PulseMotion.maxGlow * (Double(frame.glow) * amount + flash * burstAmount)))
+        // No glow behind words that are still to come
+        let landed = stamp.map { min(1, $0.time / ($0.stagger * Double(pieces.count) + 0.1)) } ?? 1
+        glow.opacity = resting ? 0 : Float(landed) * Float(min(0.6, PulseMotion.maxGlow * (Double(frame.glow) * amount + flash * burstAmount)))
         if glow.opacity > 0 {
             glowMask.frame = glow.bounds
             if let fill, glow.bounds.width > 0 {
@@ -253,6 +308,9 @@ final class PulseTextView: NSView {
         drawText(in: context)
         guard let picture = context.makeImage() else { return }
 
+        let rows = (0..<context.height).filter { Self.ink(in: context, row: $0) > 0 }
+        inkTop = Double(rows.first ?? 0) / Double(scale)
+        inkHeight = Double((rows.last ?? 0) - (rows.first ?? 0) + 1) / Double(scale)
         let cuts = cutColumns(context: context, scale: scale)
         let width = CGFloat(context.width)
         for (left, right) in zip(cuts, cuts.dropFirst()) {
@@ -270,6 +328,7 @@ final class PulseTextView: NSView {
             ink.append((centre: Double(from + to) / 2, half: Double(to - from) / 2))
         }
         meetWords()
+        if stamp != nil { showStamp(); isAtRest = false }
         drawGlow(from: picture, scale: scale)
     }
 
@@ -340,6 +399,11 @@ final class PulseTextView: NSView {
     private static func ink(in context: CGContext, column: Int) -> Int {
         guard let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return 0 }
         return (0..<context.height).reduce(0) { $0 + Int(data[$1 * context.bytesPerRow + column * 4 + 3]) }
+    }
+
+    private static func ink(in context: CGContext, row: Int) -> Int {
+        guard let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+        return (0..<context.width).reduce(0) { $0 + Int(data[row * context.bytesPerRow + $1 * 4 + 3]) }
     }
 
     /// A soft copy of the text behind it, in the same colour.

@@ -67,6 +67,10 @@ class OverlayWindow: NSWindow {
     private var waiting: (since: TimeInterval, beat: Double)?
     private var lineHasArrived = false
     private var lineSeed: UInt64 = 0
+    private var songIsJapanese = false
+    private var budget = StrongMotionBudget()
+    /// The latest pulse frame and when it came, for lines arriving between two.
+    private var lastPulse: (frame: AudioPulseFrame, at: CFTimeInterval)?
 
     init() {
         let theme = ThemeManager.shared.theme
@@ -759,7 +763,8 @@ class OverlayWindow: NSWindow {
         let theme = ThemeManager.shared.theme
         view.show(.init(text: OverlayLayout.attributedText(label.stringValue, font: theme.currentLineFont,
                                                            letterSpacing: theme.letterSpacing),
-                        color: theme.textColor, em: theme.currentLineFontSize, letterSpacing: theme.letterSpacing, seed: lineSeed),
+                        color: theme.textColor, em: theme.currentLineFontSize, letterSpacing: theme.letterSpacing, seed: lineSeed,
+                        inJapanese: songIsJapanese),
                   shadow: theme.textShadow)
         label.textColor = .clear
         label.shadow = nil
@@ -770,7 +775,11 @@ class OverlayWindow: NSWindow {
         guard let pulseViewA, let pulseViewB else { return false }
         let strength = Double(ThemeManager.shared.theme.audioPulseStrength)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        lastPulse = (frame, CACurrentMediaTime())
+        if !frame.isSilent { budget.advance(dt) }
         updateBurst(frame, dt: dt, strength: strength, reduceMotion: reduceMotion)
+        var frame = frame
+        if frame.isHeld, !reduceMotion, !budget.take(dt) { frame.isHeld = false }
         for (label, view) in [(currentLabelA, pulseViewA), (currentLabelB, pulseViewB)] {
             let isCurrent = label === (useA ? currentLabelA : currentLabelB)
             var fill: (locations: [NSNumber], text: CGRect)?
@@ -781,7 +790,8 @@ class OverlayWindow: NSWindow {
                 fill = (locations, mask.frame.insetBy(dx: margin, dy: margin))
             }
             view.advance(frame, dt: dt, active: isCurrent && showsLyric && !isInterlude,
-                         strength: strength, reduceMotion: reduceMotion, burst: burst, fill: fill)
+                         strength: strength, reduceMotion: reduceMotion,
+                         headroom: layout.currentTop, burst: burst, fill: fill)
         }
         return !(pulseViewA.isAtRest && pulseViewB.isAtRest)
     }
@@ -811,7 +821,14 @@ class OverlayWindow: NSWindow {
         }
         guard isNew || isDue, ThemeManager.shared.theme.audioBurstEnabled, strength > 0,
               showsLyric, !isInterlude, isVisible, alphaValue > 0.5 else { return }
-        let next = isNew ? PulseMotion.Burst(seed: frame.burstCount) : .small(seed: Int(truncatingIfNeeded: lineSeed) &+ frame.accentCount)
+        // Too much lately: a full burst becomes a small one, and a small one waits
+        let isFull = isNew && (reduceMotion || budget.take(StrongMotionBudget.fullCost, isFull: true))
+        if isNew, !isFull {
+            budget.charge(StrongMotionBudget.smallCost)
+        } else if !isNew, !reduceMotion, !budget.take(StrongMotionBudget.smallCost) {
+            return
+        }
+        let next = isFull ? PulseMotion.Burst(seed: frame.burstCount) : .small(seed: Int(truncatingIfNeeded: lineSeed) &+ frame.accentCount)
         burst = next
         sinceBurst = 0
         guard !reduceMotion else { return }
@@ -892,11 +909,23 @@ class OverlayWindow: NSWindow {
 
     // MARK: - Lyrics Display
 
+    /// Whether a line arriving now lands in the middle of a burst passage.
+    private func mayStamp(_ text: String) -> Bool {
+        let theme = ThemeManager.shared.theme
+        guard let lastPulse, lastPulse.frame.isExploding, CACurrentMediaTime() - lastPulse.at < 0.25 else { return false }
+        return !text.isEmpty && showsLyric && theme.audioBurstEnabled && theme.audioPulseStrength > 0 && isVisible
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     /// - Parameters:
     ///   - seed: decides how each word of this line moves
     ///   - emphasis: how much more than usual they move
-    func updateLyrics(current: String, next: String, isLyric: Bool = true, seed: UInt64 = 0, emphasis: Double = 1) {
+    ///   - inJapanese: whether the song is
+    ///   - lasting: how long this line will stay
+    func updateLyrics(current: String, next: String, isLyric: Bool = true, seed: UInt64 = 0, emphasis: Double = 1,
+                      inJapanese: Bool = false, lasting: TimeInterval = .infinity) {
         showsLyric = isLyric
+        songIsJapanese = inJapanese
         lineSeed = seed
         let theme = ThemeManager.shared.theme
         let activeLabel = useA ? currentLabelA : currentLabelB
@@ -944,9 +973,23 @@ class OverlayWindow: NSWindow {
             incomingLabel.attributedStringValue = OverlayLayout.attributedText(
                 current, font: theme.currentLineFont, letterSpacing: theme.letterSpacing)
             showPulseText(in: incomingLabel)
-            (incomingLabel === currentLabelA ? pulseViewA : pulseViewB)?.restartGain()
-            lineHasArrived = true
-            resizeToFit(currentText: current, nextText: next, animated: theme.transitionStyle != .none, duration: duration)
+            let incomingView = incomingLabel === currentLabelA ? pulseViewA : pulseViewB
+            incomingView?.restartGain()
+            let isStamped = mayStamp(current)
+            // A stamped line has made its entrance; anything else bursts on the next beat
+            lineHasArrived = !isStamped
+            // Words cannot be cut from a line that does not fit yet
+            resizeToFit(currentText: current, nextText: next, animated: theme.transitionStyle != .none && !isStamped, duration: duration)
+            if isStamped, let incomingView {
+                contentView?.layoutSubtreeIfNeeded()
+                let stamp = PulseMotion.Stamp(words: incomingView.wordCount, lasting: lasting)
+                if budget.take(stamp.cost(words: incomingView.wordCount)) {
+                    incomingView.start(stamp)
+                    sinceBurst = 0
+                    waiting = nil
+                }
+            }
+            let transition = incomingView?.isStamping == true ? .none : theme.transitionStyle
 
             // Reset karaoke fill on the incoming label to start from 0
             if let mask = incomingLabel.layer?.mask as? CAGradientLayer {
@@ -958,7 +1001,7 @@ class OverlayWindow: NSWindow {
                 syncMask(mask, to: incomingLabel)
             }
 
-            switch theme.transitionStyle {
+            switch transition {
             case .none:
                 activeLabel.alphaValue = 0
                 activeLabel.layer?.setAffineTransform(.identity)
