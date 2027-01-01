@@ -87,7 +87,7 @@ final class AudioPulseController: NSObject, ObservableObject {
             hasHeard = false
             silence.restarted(at: CACurrentMediaTime())
         case .noSource:
-            YalyricLog.info("[yalyric] Audio pulse: no Spotify audio process yet")
+            YalyricLog.info("[yalyric] Audio pulse: no Spotify audio process or output device yet")
         case .failed(let reason):
             YalyricLog.error("[yalyric] Audio pulse: \(reason)")
             silence.restarted(at: CACurrentMediaTime())

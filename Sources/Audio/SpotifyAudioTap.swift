@@ -99,14 +99,14 @@ final class SpotifyAudioTap: @unchecked Sendable {
 
     private func check() {
         guard wanted else { return }
-        let source = Self.currentSource()
-        if let source, source == built { return }
-        tearDown()
-        guard let source else {
-            report(.noSource)
-            return
-        }
         do {
+            let source = try Self.currentSource()
+            if let source, source == built { return }
+            tearDown()
+            guard let source else {
+                report(.noSource)
+                return
+            }
             let rate = try build(source)
             built = source
             report(.started(sampleRate: rate, outputLatency: Self.outputLatency(of: source)))
@@ -120,14 +120,15 @@ final class SpotifyAudioTap: @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in self?.onEvent?(event) }
     }
 
-    private static func currentSource() -> Source? {
+    /// Nil when Spotify has no audio process. The reads are plain `try` with typed
+    /// results: under `try?` the generic value is inferred as an Optional, whose
+    /// larger size Core Audio rejects.
+    private static func currentSource() throws -> Source? {
         let processes = spotifyProcesses()
-        guard !processes.isEmpty,
-              let device: AudioObjectID = try? read(system, kAudioHardwarePropertyDefaultOutputDevice, default: 0),
-              device != kAudioObjectUnknown,
-              let uid = readString(device, kAudioDevicePropertyDeviceUID),
-              let rate: Double = try? read(device, kAudioDevicePropertyNominalSampleRate, default: 0)
-        else { return nil }
+        guard !processes.isEmpty else { return nil }
+        let device: AudioObjectID = try read(system, kAudioHardwarePropertyDefaultOutputDevice, default: 0)
+        guard device != kAudioObjectUnknown, let uid = readString(device, kAudioDevicePropertyDeviceUID) else { return nil }
+        let rate: Double = try read(device, kAudioDevicePropertyNominalSampleRate, default: 0)
         return Source(processes: processes, device: device, deviceUID: uid, sampleRate: rate)
     }
 
