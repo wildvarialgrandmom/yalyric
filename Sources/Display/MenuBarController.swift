@@ -6,6 +6,7 @@ class MenuBarController: NSObject, NSPopoverDelegate {
     private var popover: NSPopover?
     private var popoverScrollView: NSScrollView?
     private var popoverTextView: NSTextView?
+    private var shownLine: (text: String, isSynced: Bool?)?
     private var allLines: [LyricLine] = []
     private var currentIndex: Int = -1
     private var lyricsSource: LyricsSource?
@@ -131,6 +132,9 @@ class MenuBarController: NSObject, NSPopoverDelegate {
 
     func updateCurrentLine(_ text: String, isSynced: Bool? = nil) {
         guard let button = statusItem.button else { return }
+        // Every poll lands here, and a status item is costly to redraw
+        if let shown = shownLine, shown.text == text, shown.isSynced == isSynced { return }
+        shownLine = (text, isSynced)
 
         if text.isEmpty {
             Self.applyIcon(to: button)
@@ -149,9 +153,10 @@ class MenuBarController: NSObject, NSPopoverDelegate {
     }
 
     func updateLyrics(lines: [LyricLine], currentIndex: Int) {
+        let isNew = self.currentIndex != currentIndex || self.allLines != lines
         self.allLines = lines
         self.currentIndex = currentIndex
-        if popover?.isShown == true {
+        if isNew, popover?.isShown == true {
             refreshTextView()
         }
     }

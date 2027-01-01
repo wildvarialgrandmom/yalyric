@@ -15,6 +15,7 @@ final class BurstDetector {
     private let before: Int            // steps in "the last few seconds"
     private var power: [Double] = []
     private var levels: [Double] = []  // dB, smoothed over `recent`
+    private var sortedPast: [Double] = []  // all of `levels` but the last `recent`, in order
     private var onsets: [Double] = []
     private var longLevels: [Double] = []  // once every 0.1s for 30s
     private var bandNow: [Double] = []
@@ -37,7 +38,7 @@ final class BurstDetector {
     }
 
     func reset() {
-        power = []; levels = []; onsets = []; longLevels = []; bandNow = []; bandBefore = []
+        power = []; levels = []; sortedPast = []; onsets = []; longLevels = []; bandNow = []; bandBefore = []
         elapsed = 0
         sinceBurst = .infinity
         stoppedFor = 0
@@ -71,7 +72,14 @@ final class BurstDetector {
         defer {
             levels.append(level)
             onsets.append(onset)
-            if levels.count > before + recent { levels.removeFirst(); onsets.removeFirst() }
+            if levels.count > recent {
+                let aged = levels[levels.count - 1 - recent]
+                sortedPast.insert(aged, at: Self.position(of: aged, in: sortedPast))
+            }
+            if levels.count > before + recent {
+                sortedPast.remove(at: Self.position(of: levels.removeFirst(), in: sortedPast))
+                onsets.removeFirst()
+            }
             if Int(elapsed * 10) != Int((elapsed - dt) * 10) {
                 longLevels.append(level)
                 if longLevels.count > 300 { longLevels.removeFirst() }
@@ -79,9 +87,8 @@ final class BurstDetector {
         }
         guard levels.count > Int(stepRate) else { return false }
 
-        let past = levels.dropLast(recent).sorted()
         // Near the top, so a kick every other beat still counts as usual
-        let usual = past[Int(Double(past.count - 1) * 0.97)]
+        let usual = sortedPast[Int(Double(sortedPast.count - 1) * 0.97)]
         guard usual > -50 else { return false }  // a song starting is not a burst
 
         // A sudden stop: remember how long it lasted until the band comes back
@@ -103,16 +110,16 @@ final class BurstDetector {
         }
 
         guard elapsed > Self.quietAfterReset, sinceBurst > Self.cooldown else { return false }
+        // Cheapest first: this runs a hundred times a second
+        let wider = zip(bandNow, bandBefore).filter { $0 - $1 >= 3 }.count
+        guard wider * 2 >= bands.count else { return false }
+        let rise = level - usual
+        let comesBack = elapsed > Self.quietAfterReset * 3 && sinceStop < 0.25 && instant > usual - 2
+        guard rise >= requiredRise || comesBack else { return false }
         let pastOnsets = onsets.dropLast(recent).sorted()
         let strongest = pastOnsets[Int(Double(pastOnsets.count - 1) * 0.95)]
         let hit = max(onset, onsets.suffix(recent).max() ?? 0)
         guard hit > max(0.02, strongest) else { return false }
-        let wider = zip(bandNow, bandBefore).filter { $0 - $1 >= 3 }.count
-        guard wider * 2 >= bands.count else { return false }
-
-        let rise = level - usual
-        let comesBack = elapsed > Self.quietAfterReset * 3 && sinceStop < 0.25 && instant > usual - 2
-        guard rise >= requiredRise || comesBack else { return false }
         sinceBurst = 0
         sinceStop = .infinity
         lastRise = rise
@@ -125,6 +132,25 @@ final class BurstDetector {
         let mean = longLevels.reduce(0, +) / Double(longLevels.count)
         let spread = (longLevels.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(longLevels.count)).squareRoot()
         return min(9, Self.minimumRise + max(0, spread - 3) * 0.5)
+    }
+
+    /// How close this moment is to a burst, for debugging: level, usual level, rise
+    /// needed, share of bands wider, time since a stop.
+    var summary: String {
+        let usual = sortedPast.isEmpty ? 0 : sortedPast[Int(Double(sortedPast.count - 1) * 0.97)]
+        let wider = zip(bandNow, bandBefore).filter { $0 - $1 >= 3 }.count
+        return String(format: "%.1f %.1f %.1f %.2f %.2f", levels.last ?? 0, usual, requiredRise,
+                      Double(wider) / Double(max(1, bandNow.count)), min(99, sinceStop))
+    }
+
+    /// The first index whose value is not less than `value`.
+    private static func position(of value: Double, in sorted: [Double]) -> Int {
+        var low = 0, high = sorted.count
+        while low < high {
+            let middle = (low + high) / 2
+            if sorted[middle] < value { low = middle + 1 } else { high = middle }
+        }
+        return low
     }
 
     private static func decibels(_ power: Double) -> Double { 10 * log10(max(power, 1e-9)) }

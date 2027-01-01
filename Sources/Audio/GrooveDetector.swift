@@ -9,9 +9,11 @@ final class GrooveDetector {
     /// Half and double tempo score almost alike; lean towards this one.
     static let likelyTempo = 150.0
     static let enterConfidence = 0.30
-    static let exitConfidence = 0.18
+    static let exitConfidence = 0.12
     static let enterAfter = 2.0
-    static let exitAfter = 1.5
+    static let exitAfter = 2.0
+    /// A beat that comes back within this many seconds is picked up again sooner.
+    static let memory = 15.0
 
     private let stepRate: Double
     private let capacity: Int
@@ -21,6 +23,9 @@ final class GrooveDetector {
     private var steadyFor = 0.0
     private var weakFor = 0.0
     private var phaseDisagreements = 0
+    private var rivalFor = 0.0
+    private var remembered: (period: Double, age: Double)?
+    private var phaseErrors: [Double] = []
 
     private(set) var isGrooving = false
     /// 0...1, faded in and out.
@@ -36,6 +41,14 @@ final class GrooveDetector {
 
     var tempo: Double? { period.map { 60 / $0 } }
 
+    /// How far each measured beat fell from the predicted one, in seconds, since
+    /// this groove began: median and 95th percentile. Nil before the first.
+    var phaseError: (median: Double, worst: Double)? {
+        guard !phaseErrors.isEmpty else { return nil }
+        let sorted = phaseErrors.sorted()
+        return (sorted[sorted.count / 2], sorted[sorted.count * 95 / 100])
+    }
+
     init(stepRate: Double) {
         self.stepRate = stepRate
         capacity = Int(Self.historySeconds * stepRate)
@@ -50,6 +63,7 @@ final class GrooveDetector {
         }
         let dt = 1 / stepRate
         if let period { beat += dt / period }
+        if let age = remembered?.age { remembered = age < Self.memory ? (remembered!.period, age + dt) : nil }
 
         stepsSinceEstimate += 1
         if Double(stepsSinceEstimate) >= stepRate * 0.25, Double(low.count) >= stepRate * 3 {
@@ -101,43 +115,81 @@ final class GrooveDetector {
             if let period, abs(l / stepRate / period - 1) < 0.06 { score *= 1.2 }
             if score > best.score { best = (lag, score) }
         }
-        guard best.lag > 0 else {
-            settle(confidence: 0, steady: false, interval: interval)
-            return
-        }
-
-        // Later repeats of the beat measure its length more finely
-        var lag = Self.peak(in: match, near: Double(best.lag), within: 1.5)
-        for multiple in [2.0, 4.0] where lag * multiple + 3 < Double(match.count) {
-            let refined = Self.peak(in: match, near: lag * multiple, within: 2)
-            if at(refined) > 0.3 * at(lag) { lag = refined / multiple }
-        }
-        let background = match[shortest...longest].sorted()[(longest - shortest) / 2]
+        let background = max(0, match[shortest...longest].sorted()[(longest - shortest) / 2])
         // The history remembers a beat for seconds after it stops; notice sooner
         let block = Int(stepRate * 1.5)
         let busy = stride(from: count, to: block - 1, by: -block).map { end in
             (end - block..<end).reduce(0) { $0 + Double(lows[$1] + mids[$1]) }
         }
         let share = busy[0] / max(1e-9, busy.max()!)
-        let found = max(0, (at(lag) + at(2 * lag)) / 2 - max(0, background)) * min(1, max(0, (share - 0.15) / 0.25))
+        let present = min(1, max(0, (share - 0.15) / 0.25))
 
+        /// Later repeats of the beat measure its length more finely.
+        func refine(_ start: Double, within reach: Double) -> Double {
+            var lag = Self.peak(in: match, near: start, within: reach)
+            for multiple in [2.0, 4.0] where lag * multiple + 3 < Double(match.count) {
+                let refined = Self.peak(in: match, near: lag * multiple, within: 2)
+                if at(refined) > 0.3 * at(lag) { lag = refined / multiple }
+            }
+            return lag
+        }
+
+        if isGrooving, let locked = period {
+            // Once locked, ask only whether this beat is still there. Another
+            // section may favour half the tempo, or a bar may repeat better than
+            // a beat, without the song having changed speed.
+            let lag = refine(locked * stepRate, within: max(1.5, locked * stepRate * 0.04))
+            let beats = (at(lag) + at(2 * lag)) / 2, bars = (at(2 * lag) + at(4 * lag)) / 2
+            let found = max(0, max(beats, bars) - background) * present
+            let rival = best.lag > 0 ? (at(Double(best.lag)) + at(2 * Double(best.lag))) / 2 - background : 0
+            let octaves = log2(Double(max(1, best.lag)) / lag)
+            let related = abs(octaves - octaves.rounded()) < 0.06
+            rivalFor = !related && rival > max(0.3, found * 1.5) ? rivalFor + interval : 0
+            if abs(lag / stepRate / locked - 1) < 0.04 { period = locked + (lag / stepRate - locked) * 0.3 }
+            settle(confidence: rivalFor > 1.5 ? 0 : found, steady: true, interval: present < 0.5 ? interval * 2 : interval)
+            followPhase(lows: lows, mids: mids)
+            return
+        }
+
+        guard best.lag > 0 else {
+            settle(confidence: 0, steady: false, interval: interval)
+            return
+        }
+        var lag = refine(Double(best.lag), within: 1.5)
+        // The beat from a moment ago, or half or double it, is that beat again
+        var isReturning = false
+        if let old = remembered?.period {
+            let octaves = log2(lag / stepRate / old)
+            if abs(octaves) < 1.1, abs(octaves - octaves.rounded()) < 0.05 {
+                isReturning = true
+                lag /= pow(2, octaves.rounded())
+            }
+        }
+        let found = max(0, (at(lag) + at(2 * lag)) / 2 - background) * present
         let measured = lag / stepRate
         let steady = period.map { abs(measured / $0 - 1) < 0.04 } ?? false
-        if !isGrooving || steady {
-            period = steady ? period! + (measured - period!) * 0.3 : measured
-        }
-        settle(confidence: isGrooving && !steady ? found * 0.5 : found, steady: steady, interval: interval)
+        period = steady ? period! + (measured - period!) * 0.3 : measured
+        settle(confidence: found, steady: steady, interval: interval, isReturning: isReturning)
         followPhase(lows: lows, mids: mids)
     }
 
-    private func settle(confidence found: Double, steady: Bool, interval: Double) {
+    private func settle(confidence found: Double, steady: Bool, interval: Double, isReturning: Bool = false) {
         confidence += (found - confidence) * 0.5
         if isGrooving {
             weakFor = confidence < Self.exitConfidence ? weakFor + interval : 0
-            if weakFor >= Self.exitAfter { isGrooving = false; steadyFor = 0 }
+            if weakFor >= Self.exitAfter {
+                isGrooving = false
+                steadyFor = 0
+                remembered = period.map { ($0, 0) }
+            }
         } else {
             steadyFor = confidence >= Self.enterConfidence && steady ? steadyFor + interval : 0
-            if steadyFor >= Self.enterAfter { isGrooving = true; weakFor = 0 }
+            if steadyFor >= (isReturning ? 0.75 : Self.enterAfter) {
+                isGrooving = true
+                weakFor = 0
+                rivalFor = 0
+                phaseErrors = []
+            }
         }
     }
 
@@ -172,6 +224,7 @@ final class GrooveDetector {
 
         var error = offset / lag - beat.truncatingRemainder(dividingBy: 1)
         error -= error.rounded()
+        if isGrooving { phaseErrors.append(abs(error) * period) }
         if !isGrooving {
             beat += error
             phaseDisagreements = 0

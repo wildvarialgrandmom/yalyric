@@ -32,6 +32,7 @@ final class AudioPulseController: NSObject, ObservableObject {
     private var hasHeard = false
     private var lastAudio: CFTimeInterval = 0
     private var tapStorage: AnyObject?
+    private var traceFile: FileHandle?
     private(set) var isListening = false
 
     // Detecting a tap that runs but hears only zeros
@@ -80,6 +81,7 @@ final class AudioPulseController: NSObject, ObservableObject {
         switch event {
         case .started(let rate, let latency):
             engine = AudioPulseEngine(sampleRate: rate)
+            engine.trace = openTrace()
             outputLatency = latency
             heldBursts = []
             shownBursts = 0
@@ -92,6 +94,19 @@ final class AudioPulseController: NSObject, ObservableObject {
             YalyricLog.error("[yalyric] Audio pulse: \(reason)")
             silence.restarted(at: CACurrentMediaTime())
         }
+    }
+
+    /// `defaults write com.yalyric.app debug.audioPulseTrace -bool true` writes what
+    /// the detectors saw, a line of numbers per step, to the temporary folder.
+    /// Loudness and onset strengths only: no sound can be rebuilt from it.
+    private func openTrace() -> ((String) -> Void)? {
+        traceFile = nil
+        guard UserDefaults.standard.bool(forKey: "debug.audioPulseTrace") else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("yalyric-pulse-trace.txt")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        traceFile = try? FileHandle(forWritingTo: url)
+        YalyricLog.info("[yalyric] Audio pulse: tracing to \(url.path)")
+        return { [weak self] line in self?.traceFile?.write(Data((line + "\n").utf8)) }
     }
 
     // MARK: - Display refresh
@@ -161,8 +176,9 @@ final class AudioPulseController: NSObject, ObservableObject {
         switch event {
         case .groove(let tempo, let offbeat):
             YalyricLog.info(String(format: "[yalyric] Audio pulse: groove at %.0f BPM, off-beat %.1f", tempo, offbeat))
-        case .grooveEnded:
-            YalyricLog.info("[yalyric] Audio pulse: groove ended")
+        case .grooveEnded(let offbeat, let error):
+            YalyricLog.info(String(format: "[yalyric] Audio pulse: groove ended, off-beat %.1f, phase error %.0f ms median, %.0f ms worst",
+                                   offbeat, (error?.median ?? 0) * 1000, (error?.worst ?? 0) * 1000))
         case .burst(let rise):
             YalyricLog.info(String(format: "[yalyric] Audio pulse: burst (%+.1f dB)", rise))
         }
@@ -182,6 +198,7 @@ final class AudioPulseController: NSObject, ObservableObject {
             engine.restart()
         }
         lastPosition = (track, position, now)
+        traceFile?.write(Data(String(format: "# %.2f\n", position).utf8))
     }
 
     @available(macOS 14.2, *)

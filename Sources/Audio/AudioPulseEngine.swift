@@ -7,9 +7,9 @@ final class AudioPulseEngine {
     /// Seconds the excitement of a burst lasts.
     static let burstAfterglow = 4.0
 
-    enum Event: Equatable {
+    enum Event {
         case groove(tempo: Double, offbeat: Double)
-        case grooveEnded
+        case grooveEnded(offbeat: Double, phaseError: (median: Double, worst: Double)?)
         case burst(rise: Double)
     }
 
@@ -26,6 +26,8 @@ final class AudioPulseEngine {
     private var sinceBurst = Double.infinity
     private var burstCount = 0
     private var events: [Event] = []
+    /// Called after every step with a few numbers, when someone is debugging.
+    var trace: ((String) -> Void)?
 
     init(sampleRate: Double) {
         self.sampleRate = sampleRate
@@ -75,7 +77,7 @@ final class AudioPulseEngine {
         let wasGrooving = groove.isGrooving
         groove.step(low: max(0, onset.low - lowMean), mid: max(0, onset.mid - midMean))
         if groove.isGrooving != wasGrooving {
-            events.append(groove.isGrooving ? .groove(tempo: groove.tempo ?? 0, offbeat: groove.offbeat) : .grooveEnded)
+            events.append(groove.isGrooving ? .groove(tempo: groove.tempo ?? 0, offbeat: groove.offbeat) : .grooveEnded(offbeat: groove.offbeat, phaseError: groove.phaseError))
         }
 
         sinceBurst += dt
@@ -87,6 +89,11 @@ final class AudioPulseEngine {
                 sinceBurst = 0
                 events.append(.burst(rise: bursts.lastRise))
             }
+        }
+
+        if let trace {
+            trace(String(format: "%.4f %.4f %.4f %.3f %.1f %d ", onset.low, onset.mid, onset.all,
+                         groove.confidence, groove.tempo ?? 0, groove.isGrooving ? 1 : 0) + bursts.summary)
         }
 
         // The glow follows loudness slowly: at 180 BPM the raw level would flicker

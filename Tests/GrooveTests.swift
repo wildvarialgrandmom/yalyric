@@ -78,6 +78,35 @@ struct TestSong {
         }
     }
 
+    /// Drums at half the speed, as when a punk song opens up: the beat is the same.
+    mutating func halfTime(from start: Double, to end: Double, tempo: Double) {
+        let beat = 60 / tempo
+        var time = start, count = 0
+        while time < end - 0.01 {
+            if count % 4 == 0 { kick(time) } else if count % 4 == 2 { snare(time) }
+            hat(time, 0.05)
+            time += beat
+            count += 1
+        }
+    }
+
+    /// Kick and snare away from where they usually fall, over sixteenth hats.
+    mutating func syncopated(from start: Double, to end: Double, tempo: Double) {
+        let sixteenth = 15 / tempo
+        var time = start, count = 0
+        while time < end - 0.01 {
+            switch count % 16 {
+            case 0, 6, 10: kick(time)
+            case 4, 12: snare(time)
+            case 7, 14: chop(time, 0.1)
+            default: break
+            }
+            hat(time, count % 2 == 0 ? 0.07 : 0.04)
+            time += sixteenth
+            count += 1
+        }
+    }
+
     mutating func wall(_ time: Double, _ length: Double, _ gain: Double = 0.2) { hiss(time, length, gain) }
 }
 
@@ -85,6 +114,7 @@ struct Listening {
     var bursts: [Double] = []
     var grooveStart: Double?
     var grooveEnd: Double?
+    var grooveEnds = 0
     var tempo = 0.0
     var confidence = 0.0
     var offbeat = 0.0
@@ -104,7 +134,7 @@ struct Listening {
                 switch event {
                 case .burst: bursts.append(now)
                 case .groove: if grooveStart == nil { grooveStart = now }
-                case .grooveEnded: grooveEnd = now
+                case .grooveEnded: grooveEnd = now; grooveEnds += 1
                 }
             }
             loudestGroove = max(loudestGroove, engine.frame.groove)
@@ -149,6 +179,43 @@ final class GrooveTests: XCTestCase {
         var song = TestSong(seconds: 12)
         song.rock(from: 0, to: 12, tempo: 200)
         XCTAssertEqual(Listening(song).tempo, 200, accuracy: 1)
+    }
+
+    func testSyncopatedPopKeepsItsBeat() {
+        var song = TestSong(seconds: 20)
+        song.syncopated(from: 0, to: 20, tempo: 105)
+        let heard = Listening(song)
+        // Half or double is the same beat; a dotted one is not
+        if heard.tempo > 0 {
+            let octaves = log2(heard.tempo / 105)
+            XCTAssertLessThan(abs(octaves - octaves.rounded()), 0.03)
+        }
+        XCTAssertEqual(heard.bursts.count, 0)
+    }
+
+    func testGrooveSurvivesAFillAndNewSections() {
+        var song = TestSong(seconds: 36)
+        let beat = 60.0 / 172
+        song.wall(0, 36, 0.05)
+        song.rock(from: 0, to: 32 * beat, tempo: 172)
+        for i in 0..<16 { song.snare((32 + Double(i) / 4) * beat, 0.3) }
+        song.halfTime(from: 36 * beat, to: 60 * beat, tempo: 172)
+        song.ska(from: 60 * beat, to: 36, tempo: 172)
+        let heard = Listening(song, trueTempo: 172)
+        XCTAssertNotNil(heard.grooveStart)
+        XCTAssertEqual(heard.grooveEnds, 0)
+        XCTAssertEqual(heard.tempo, 172, accuracy: 1)
+        XCTAssertLessThan(heard.beatErrors.suffix(300).map(abs).max() ?? 1, 0.04 * 172 / 60)
+    }
+
+    func testAShortBreakComesBackAtTheSameTempo() {
+        var song = TestSong(seconds: 32)
+        song.rock(from: 0, to: 12, tempo: 172)
+        song.pad(12, 7, 0.1)
+        song.halfTime(from: 19, to: 32, tempo: 172)
+        let heard = Listening(song)
+        XCTAssertEqual(heard.grooveEnds, 1)
+        XCTAssertEqual(heard.tempo, 172, accuracy: 1)
     }
 
     func testNoBeatNoGroove() {
