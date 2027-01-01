@@ -61,6 +61,8 @@ enum AppConfig {
                 ("nextLineOpacity", get(Theme.nextLineOpacity)),
                 ("karaokeFillEnabled", get(Theme.karaokeFillEnabled)),
                 ("fillEdgeWidth", get(Theme.fillEdgeWidth)),
+                ("audioPulseEnabled", get(Theme.audioPulseEnabled)),
+                ("audioPulseStrength", get(Theme.audioPulseStrength)),
                 ("shadowBlurRadius", get(Theme.shadowBlurRadius)),
             ]),
             ("shortcuts", "Global keyboard shortcuts", [
@@ -138,6 +140,8 @@ enum AppConfig {
         static let nextLineOpacity = Key<Double>("theme.nextLineOpacity", default: 0.5)
         static let karaokeFillEnabled = Key<Bool>("theme.karaokeFillEnabled", default: false)
         static let fillEdgeWidth = Key<Double>("theme.fillEdgeWidth", default: 0.06)
+        static let audioPulseEnabled = Key<Bool>("theme.audioPulseEnabled", default: false)
+        static let audioPulseStrength = Key<Double>("theme.audioPulseStrength", default: 0.6)
         static let shadowBlurRadius = Key<Double>("theme.shadowBlurRadius", default: 4)
         static let shadowOffsetX = Key<Double>("theme.shadowOffsetX", default: 0)
         static let shadowOffsetY = Key<Double>("theme.shadowOffsetY", default: -1)

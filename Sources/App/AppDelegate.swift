@@ -36,6 +36,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showOnboardingIfNeeded()
         syncEngine.offset = SettingsManager.shared.lyricsOffset
         syncEngine.secondaryContent = SettingsManager.shared.secondaryLine
+        AudioPulseController.shared.onFrame = { [weak self] frame, dt in
+            var moving = false
+            self?.forEachOverlay { if $0.advancePulse(frame, dt: dt) { moving = true } }
+            return moving
+        }
         playerManager.startPolling()
 
         let hk = HotkeyManager.shared
@@ -309,7 +314,15 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 self.syncEngine.update(position: position)
                 self.updateAllDisplays()
+                self.updateAudioPulse()
             }
+            .store(in: &cancellables)
+
+        ThemeManager.shared.$theme
+            .map(\.audioPulseEnabled)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in self?.updateAudioPulse() }
             .store(in: &cancellables)
 
         // Which content the overlay's second line shows. Changing this changes
@@ -345,6 +358,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .removeDuplicates()
             .sink { [weak self] playing in
                 guard let self else { return }
+                self.updateAudioPulse()
                 if playing {
                     self.hasEverPlayed = true
                     self.cancelAutoHide()
@@ -395,10 +409,24 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         autoHideTimer = nil
     }
 
+    /// Listens only while it can be seen: Spotify playing, overlay showing,
+    /// switch on. Deferred because publishers fire before their value changes.
+    private func updateAudioPulse() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let listen = ThemeManager.shared.theme.audioPulseEnabled
+                && self.playerManager.isPlaying && self.playerManager.activePlayerName == "Spotify"
+                && self.playerManager.currentTrack != nil
+                && self.overlayWindow != nil && !self.isOverlayHidden && !self.allDisplaysHidden
+            AudioPulseController.shared.update(listen: listen, view: self.overlayWindow?.contentView)
+        }
+    }
+
     private func hideOverlay() {
         guard !isOverlayHidden else { return }
         guard overlayWindow?.isEditMode != true else { return }
         isOverlayHidden = true
+        updateAudioPulse()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.3
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -409,6 +437,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showOverlay() {
         guard isOverlayHidden else { return }
         isOverlayHidden = false
+        updateAudioPulse()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.3
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -544,6 +573,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func toggleAllDisplays() {
         allDisplaysHidden.toggle()
+        updateAudioPulse()
         if allDisplaysHidden {
             cancelAutoHide()
             NSAnimationContext.runAnimationGroup { ctx in
@@ -581,6 +611,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         HotkeyManager.shared.unregisterAll()
         playerManager.stopPolling()
+        AudioPulseController.shared.shutDown()
         autoHideTimer?.invalidate()
         autoHideTimer = nil
         for w in additionalOverlays { w.orderOut(nil) }

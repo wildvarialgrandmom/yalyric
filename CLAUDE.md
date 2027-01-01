@@ -112,7 +112,13 @@ OverlayWindow / DesktopWidget / MenuBarController
 
 - **OverlayWindow**: Dual A/B label pattern for transitions. CAGradientLayer mask for karaoke fill: one CAKeyframeAnimation per line, paced by `LineFill`'s estimate of how long the line is sung, restarted only when a poll disagrees by more than 0.12s. `InterludeDotsView` replaces a finished line in long breaks. Dynamic width (resizes to fit text, centered). Position changes only when position-related theme properties change (posKey tracking).
 
+- **AudioPulseController**: The "audio pulse". `SpotifyAudioTap` (Core Audio process tap, macOS 14.2+, Spotify only) → `AudioRing` → `AudioPulseAnalyzer` (FFT, auto gain) → `OverlayWindow.advancePulse` on each display refresh → `PulseTextView`. One tap serves every overlay, and it runs only while Spotify plays, the overlay shows and the switch is on. Audio stays in memory.
+
+- **PulseTextView**: Lives inside each current-line label, which then draws nothing (`textColor = .clear`, no shadow), so the karaoke mask, opacity and transitions still apply. Pieces are cut from one bitmap of the label's own rendering, so at rest it matches the plain label.
+
 ### Important Gotchas
+
+- **A refused audio capture permission looks like success**: every Core Audio call returns `noErr` and the samples are all zero. `SilenceWatch` treats 5s of pure zeros while playing as "no sound" and retries three times. The permission belongs to the app's signature, so an ad-hoc rebuild can lose it, and a bare `swift build` binary may never prompt: test with `scripts/bundle.sh`.
 
 - **NSAnimationContext vs CATransaction**: Use NSAnimationContext for AppKit `animator()` proxy properties. Use CATransaction for CALayer properties (transforms, gradient locations). They can run concurrently.
 - **`animator()` crashes in global event monitors**: Use `allowsImplicitAnimation` or timers instead of `animator()` in `NSEvent.addGlobalMonitorForEvents` callbacks.

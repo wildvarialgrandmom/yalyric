@@ -51,6 +51,8 @@ cat > "${CONTENTS}/Info.plist" << EOF
     <true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>yalyric needs access to Spotify and Apple Music to read the currently playing track and sync lyrics.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>yalyric listens to Spotify's sound to make the lyrics move with the music. It is analysed in memory only, never recorded, saved or uploaded.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

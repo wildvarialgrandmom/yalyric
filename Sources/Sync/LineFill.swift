@@ -92,6 +92,11 @@ enum LineFillPacing {
 
     private static let smallKana = Set("ゃゅょぁぃぅぇぉャュョァィゥェォ".unicodeScalars)
 
+    /// Any character that stands on its own rather than in a word.
+    static func isIdeographOrKana(_ scalar: Unicode.Scalar) -> Bool {
+        smallKana.contains(scalar) || isSyllabic(scalar)
+    }
+
     /// Han, kana and hangul.
     private static func isSyllabic(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {

@@ -54,6 +54,12 @@ class OverlayWindow: NSWindow {
     private let interludeDots = InterludeDotsView()
     private(set) var isInterlude = false
 
+    // Audio pulse: one drawing of the text inside each current-line label
+    private var pulseViewA: PulseTextView?
+    private var pulseViewB: PulseTextView?
+    /// Titles and messages share the current line but never move.
+    private var showsLyric = false
+
     init() {
         let theme = ThemeManager.shared.theme
         let screen = NSScreen.main ?? NSScreen.screens[0]
@@ -343,6 +349,7 @@ class OverlayWindow: NSWindow {
             applyPosition(theme)
         }
 
+        applyAudioPulse(theme)
         applyKaraokeFill(theme)
 
         // Re-apply width for the new fonts. A pinned track is re-measured
@@ -603,11 +610,18 @@ class OverlayWindow: NSWindow {
         guard let mask else { return }
         let theme = ThemeManager.shared.theme
         let textWidth = OverlayLayout.requiredLabelWidth(for: label.stringValue, font: theme.currentLineFont, letterSpacing: theme.letterSpacing)
-        let target = OverlayLayout.karaokeMaskFrame(labelBounds: label.bounds, textWidth: textWidth)
+        let text = OverlayLayout.karaokeMaskFrame(labelBounds: label.bounds, textWidth: textWidth)
+        // Floating text needs room around it. The gradient still spans only the
+        // text, so the fill is unaffected.
+        let margin = pulseViewA == nil ? 0 : PulseTextView.maskMargin(em: theme.currentLineFontSize)
+        let target = text.insetBy(dx: -margin, dy: -margin)
         guard mask.frame != target else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         mask.frame = target
+        let edge = target.width > 0 ? margin / target.width : 0
+        mask.startPoint = CGPoint(x: edge, y: 0.5)
+        mask.endPoint = CGPoint(x: 1 - edge, y: 0.5)
         CATransaction.commit()
     }
 
@@ -707,6 +721,62 @@ class OverlayWindow: NSWindow {
         sweep = FillSweep(fill: fill, startedAt: now)
     }
 
+    // MARK: - Audio pulse
+
+    private func applyAudioPulse(_ theme: Theme) {
+        let enabled = theme.audioPulseEnabled && AudioPulseController.isSupported
+        if enabled {
+            if pulseViewA == nil { pulseViewA = makePulseView(in: currentLabelA) }
+            if pulseViewB == nil { pulseViewB = makePulseView(in: currentLabelB) }
+            showPulseText(in: currentLabelA)
+            showPulseText(in: currentLabelB)
+        } else {
+            // The labels' own colour and shadow were restored by `applyTheme`
+            pulseViewA?.removeFromSuperview()
+            pulseViewB?.removeFromSuperview()
+            pulseViewA = nil
+            pulseViewB = nil
+        }
+    }
+
+    private func makePulseView(in label: NSTextField) -> PulseTextView {
+        let view = PulseTextView(frame: label.bounds)
+        label.addSubview(view)
+        return view
+    }
+
+    /// Hands the label's text over to its pulse view.
+    private func showPulseText(in label: NSTextField) {
+        guard let view = label === currentLabelA ? pulseViewA : pulseViewB else { return }
+        let theme = ThemeManager.shared.theme
+        view.show(.init(text: OverlayLayout.attributedText(label.stringValue, font: theme.currentLineFont,
+                                                           letterSpacing: theme.letterSpacing),
+                        color: theme.textColor, em: theme.currentLineFontSize, letterSpacing: theme.letterSpacing),
+                  shadow: theme.textShadow)
+        label.textColor = .clear
+        label.shadow = nil
+    }
+
+    /// One display refresh. Returns whether anything is still away from rest.
+    func advancePulse(_ frame: AudioPulseFrame, dt: TimeInterval) -> Bool {
+        guard let pulseViewA, let pulseViewB else { return false }
+        let strength = Double(ThemeManager.shared.theme.audioPulseStrength)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        for (label, view) in [(currentLabelA, pulseViewA), (currentLabelB, pulseViewB)] {
+            let isCurrent = label === (useA ? currentLabelA : currentLabelB)
+            var fill: (locations: [NSNumber], text: CGRect)?
+            if let mask = label.layer?.mask as? CAGradientLayer {
+                // The sweep runs inside Core Animation, so ask where it is now
+                let locations = mask.presentation()?.locations ?? mask.locations ?? [0, 1, 1, 1]
+                let margin = PulseTextView.maskMargin(em: ThemeManager.shared.theme.currentLineFontSize)
+                fill = (locations, mask.frame.insetBy(dx: margin, dy: margin))
+            }
+            view.advance(frame, dt: dt, active: isCurrent && showsLyric && !isInterlude,
+                         strength: strength, reduceMotion: reduceMotion, fill: fill)
+        }
+        return !(pulseViewA.isAtRest && pulseViewB.isAtRest)
+    }
+
     // MARK: - Interlude
 
     /// Swaps a finished line for three dots that light up one by one.
@@ -769,7 +839,8 @@ class OverlayWindow: NSWindow {
 
     // MARK: - Lyrics Display
 
-    func updateLyrics(current: String, next: String) {
+    func updateLyrics(current: String, next: String, isLyric: Bool = true) {
+        showsLyric = isLyric
         let theme = ThemeManager.shared.theme
         let activeLabel = useA ? currentLabelA : currentLabelB
 
@@ -808,6 +879,8 @@ class OverlayWindow: NSWindow {
 
             incomingLabel.attributedStringValue = OverlayLayout.attributedText(
                 current, font: theme.currentLineFont, letterSpacing: theme.letterSpacing)
+            showPulseText(in: incomingLabel)
+            (incomingLabel === currentLabelA ? pulseViewA : pulseViewB)?.restartGain()
             resizeToFit(currentText: current, nextText: next, animated: theme.transitionStyle != .none)
 
             // Reset karaoke fill on the incoming label to start from 0
@@ -965,7 +1038,7 @@ class OverlayWindow: NSWindow {
     }
 
     func showTrackInfo(title: String, artist: String) {
-        updateLyrics(current: title, next: artist)
+        updateLyrics(current: title, next: artist, isLyric: false)
         updateFill(.complete, isPlaying: false)
     }
 

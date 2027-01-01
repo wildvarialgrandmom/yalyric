@@ -77,6 +77,8 @@ struct Theme: Equatable {
             && lhs.overlayWidth == rhs.overlayWidth
             && lhs.karaokeFillEnabled == rhs.karaokeFillEnabled
             && lhs.fillEdgeWidth == rhs.fillEdgeWidth
+            && lhs.audioPulseEnabled == rhs.audioPulseEnabled
+            && lhs.audioPulseStrength == rhs.audioPulseStrength
     }
 
     // Typography
@@ -107,6 +109,10 @@ struct Theme: Equatable {
     // Karaoke fill
     var karaokeFillEnabled: Bool = false
     var fillEdgeWidth: CGFloat = 0.06  // 6% of line width — soft edge
+
+    // Audio pulse
+    var audioPulseEnabled: Bool = false
+    var audioPulseStrength: CGFloat = 0.6
 
     // Layout
     var overlayPosition: OverlayPosition = .bottomCenter
@@ -248,6 +254,8 @@ class ThemeManager: ObservableObject {
         d.set(Double(theme.nextLineOpacity), forKey: "theme.nextLineOpacity")
         d.set(theme.karaokeFillEnabled, forKey: "theme.karaokeFillEnabled")
         d.set(Double(theme.fillEdgeWidth), forKey: "theme.fillEdgeWidth")
+        d.set(theme.audioPulseEnabled, forKey: "theme.audioPulseEnabled")
+        d.set(Double(theme.audioPulseStrength), forKey: "theme.audioPulseStrength")
         d.set(Double(theme.shadowBlurRadius), forKey: "theme.shadowBlurRadius")
         d.set(Double(theme.shadowOffsetX), forKey: "theme.shadowOffsetX")
         d.set(Double(theme.shadowOffsetY), forKey: "theme.shadowOffsetY")
@@ -306,6 +314,10 @@ class ThemeManager: ObservableObject {
         }
         let few = d.double(forKey: "theme.fillEdgeWidth")
         if few > 0 { t.fillEdgeWidth = CGFloat(few) }
+        t.audioPulseEnabled = d.bool(forKey: "theme.audioPulseEnabled")
+        if d.object(forKey: "theme.audioPulseStrength") != nil {
+            t.audioPulseStrength = CGFloat(min(1, max(0, d.double(forKey: "theme.audioPulseStrength"))))
+        }
 
         if let data = d.data(forKey: "theme.textColor"),
            let color = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data) {
@@ -326,7 +338,9 @@ class ThemeManager: ObservableObject {
     func applyPreset(_ name: String) {
         if let preset = Self.presets.first(where: { $0.name == name }) {
             var newTheme = preset.theme
-            // Preserve karaoke fill settings — it's a feature toggle, not a style
+            // Preserve karaoke fill and audio pulse — feature toggles, not styles
+            newTheme.audioPulseEnabled = theme.audioPulseEnabled
+            newTheme.audioPulseStrength = theme.audioPulseStrength
             newTheme.karaokeFillEnabled = theme.karaokeFillEnabled
             newTheme.fillEdgeWidth = theme.fillEdgeWidth
             theme = newTheme

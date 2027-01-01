@@ -1,0 +1,139 @@
+import Foundation
+import Accelerate
+
+/// What the music is doing right now. Every value is 0...1 relative to the
+/// song's own recent loudness.
+struct AudioPulseFrame: Equatable {
+    /// Log-spaced from `AudioPulseAnalyzer.bandRange`, low to high.
+    var bands: [Float]
+    var bass: Float
+    var energy: Float
+
+    static let silent = AudioPulseFrame(
+        bands: [Float](repeating: 0, count: AudioPulseAnalyzer.bandCount), bass: 0, energy: 0)
+
+    var isSilent: Bool {
+        bass < 0.002 && energy < 0.002 && !bands.contains { $0 >= 0.002 }
+    }
+}
+
+/// Turns raw samples into an `AudioPulseFrame`. No system calls, so it can be
+/// fed synthetic signals.
+final class AudioPulseAnalyzer {
+    static let fftSize = 1024
+    static let bandCount = 24
+    static let bandRange: ClosedRange<Float> = 60...8000
+    static let bassRange: ClosedRange<Float> = 40...150
+
+    static let attack: Float = 0.025
+    static let release: Float = 0.220
+    /// How fast the reference loudness forgets a loud passage.
+    static let peakDecay: Float = 6
+    /// Amplitudes below this (-60 dBFS) are noise.
+    static let gate: Float = 0.001
+    /// A passage is never scaled up as if its peak were quieter than this, so
+    /// background hiss is not stretched to full motion.
+    static let quietestPeak: Float = 0.008
+
+    /// A band this far below the loudest one (-34 dB) is leakage or near silence,
+    /// not something to stretch to full motion. Treble sits well above it.
+    static let quietestBand: Float = 0.02
+
+    private let setup: FFTSetup
+    private let log2n = vDSP_Length(10)
+    private var window = [Float](repeating: 0, count: fftSize)
+    private var windowed = [Float](repeating: 0, count: fftSize)
+    private var real = [Float](repeating: 0, count: fftSize / 2)
+    private var imaginary = [Float](repeating: 0, count: fftSize / 2)
+    private var power = [Float](repeating: 0, count: fftSize / 2)
+
+    // bands, then bass, then energy
+    private var peaks = [Float](repeating: 0, count: bandCount + 2)
+    private var levels = [Float](repeating: 0, count: bandCount + 2)
+
+    init() {
+        setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))!
+        vDSP_hann_window(&window, vDSP_Length(Self.fftSize), Int32(vDSP_HANN_DENORM))
+    }
+
+    deinit { vDSP_destroy_fftsetup(setup) }
+
+    func reset() {
+        peaks = peaks.map { _ in 0 }
+        levels = levels.map { _ in 0 }
+    }
+
+    /// `samples` must hold `fftSize` values; nil means no sound is arriving and
+    /// everything falls back to rest.
+    func process(_ samples: [Float]?, sampleRate: Double, dt: TimeInterval) -> AudioPulseFrame {
+        var raw = [Float](repeating: 0, count: levels.count)
+        if let samples, samples.count == Self.fftSize, sampleRate > 0 {
+            transform(samples)
+            let binWidth = Float(sampleRate) / Float(Self.fftSize)
+            for band in 0..<Self.bandCount {
+                let edges = Self.bandEdges(band)
+                raw[band] = amplitude(from: edges.lowerBound / binWidth, to: edges.upperBound / binWidth)
+            }
+            raw[Self.bandCount] = amplitude(from: Self.bassRange.lowerBound / binWidth,
+                                            to: Self.bassRange.upperBound / binWidth)
+            var rms: Float = 0
+            vDSP_rmsqv(samples, 1, &rms, vDSP_Length(samples.count))
+            raw[Self.bandCount + 1] = rms
+        }
+
+        let step = Float(max(0, min(0.1, dt)))
+        for i in raw.indices { peaks[i] = max(raw[i], peaks[i] * exp(-step / Self.peakDecay)) }
+        let floor = max(Self.quietestPeak, Self.quietestBand * (peaks.max() ?? 0))
+        for i in raw.indices {
+            let reference = max(peaks[i], floor)
+            let target = raw[i] <= Self.gate ? 0 : min(1, (raw[i] - Self.gate) / (reference - Self.gate))
+            let time = target > levels[i] ? Self.attack : Self.release
+            levels[i] += (target - levels[i]) * (1 - exp(-step / time))
+        }
+        return AudioPulseFrame(bands: Array(levels[0..<Self.bandCount]),
+                               bass: levels[Self.bandCount], energy: levels[Self.bandCount + 1])
+    }
+
+    static func bandEdges(_ band: Int) -> ClosedRange<Float> {
+        let ratio = bandRange.upperBound / bandRange.lowerBound
+        let low = bandRange.lowerBound * pow(ratio, Float(band) / Float(bandCount))
+        let high = bandRange.lowerBound * pow(ratio, Float(band + 1) / Float(bandCount))
+        return low...high
+    }
+
+    private func transform(_ samples: [Float]) {
+        vDSP_vmul(samples, 1, window, 1, &windowed, 1, vDSP_Length(Self.fftSize))
+        real.withUnsafeMutableBufferPointer { re in
+            imaginary.withUnsafeMutableBufferPointer { im in
+                var split = DSPSplitComplex(realp: re.baseAddress!, imagp: im.baseAddress!)
+                windowed.withUnsafeBytes {
+                    vDSP_ctoz($0.bindMemory(to: DSPComplex.self).baseAddress!, 2, &split, 1,
+                              vDSP_Length(Self.fftSize / 2))
+                }
+                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+                split.imagp[0] = 0  // Nyquist shares this slot with DC
+                vDSP_zvmags(&split, 1, &power, 1, vDSP_Length(Self.fftSize / 2))
+            }
+        }
+        // A full-scale sine reads as 1 after the window's gain of one half
+        var scale = 4 / Float(Self.fftSize * Self.fftSize)
+        vDSP_vsmul(power, 1, &scale, &power, 1, vDSP_Length(Self.fftSize / 2))
+    }
+
+    /// The loudest bin between two fractional bin positions. The lowest bands
+    /// are narrower than one bin, so the ends are interpolated.
+    private func amplitude(from low: Float, to high: Float) -> Float {
+        func at(_ position: Float) -> Float {
+            let p = min(max(1, position), Float(power.count - 1))
+            let i = min(Int(p), power.count - 2)
+            return power[i] + (power[i + 1] - power[i]) * (p - Float(i))
+        }
+        var loudest = max(at(low), at(high))
+        var bin = max(1, Int(low.rounded(.up)))
+        while Float(bin) <= high, bin < power.count {
+            loudest = max(loudest, power[bin])
+            bin += 1
+        }
+        return sqrt(loudest)
+    }
+}

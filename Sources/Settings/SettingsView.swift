@@ -266,6 +266,7 @@ struct GeneralTab: View {
 
 struct AppearanceTab: View {
     @ObservedObject var themeManager: ThemeManager
+    @ObservedObject private var audioPulse = AudioPulseController.shared
 
     @State private var textColorSwiftUI: Color = .white
     @State private var bgColorSwiftUI: Color = Color(nsColor: NSColor.black.withAlphaComponent(0.5))
@@ -399,6 +400,29 @@ struct AppearanceTab: View {
                     Text("Sung words light up at the pace of the song. Long breaks show three dots.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+            }
+
+            if AudioPulseController.isSupported {
+                Section("Audio Pulse") {
+                    Toggle("Audio pulse", isOn: $themeManager.theme.audioPulseEnabled)
+                    if themeManager.theme.audioPulseEnabled {
+                        LabeledSlider(
+                            label: "Strength",
+                            value: $themeManager.theme.audioPulseStrength,
+                            range: 0...1,
+                            format: "%.0f%%",
+                            displayMultiplier: 100
+                        )
+                        Text("The current line moves with Spotify's sound. It is analysed in memory and never recorded.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let notice = audioPulse.notice {
+                            Text(notice)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
                 }
             }
 
