@@ -396,7 +396,7 @@ struct AppearanceTab: View {
                         format: "%.0f%%",
                         displayMultiplier: 100
                     )
-                    Text("A gradient sweeps across the current line in sync with the song")
+                    Text("Sung words light up at the pace of the song. Long breaks show three dots.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

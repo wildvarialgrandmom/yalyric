@@ -16,6 +16,7 @@ class OverlayWindow: NSWindow {
     private var currentTopA: NSLayoutConstraint!
     private var currentTopB: NSLayoutConstraint!
     private var nextTop: NSLayoutConstraint!
+    private var dotsCenterY: NSLayoutConstraint!
     /// Vertical metrics for the current fonts; the text block is centred in `layout.height`.
     private var layout: OverlayLayout.Vertical
 
@@ -46,6 +47,12 @@ class OverlayWindow: NSWindow {
     // Karaoke fill gradient masks
     private var gradientMaskA: CAGradientLayer?
     private var gradientMaskB: CAGradientLayer?
+    private var sweep: FillSweep?
+    private var lastFillSample: LineFill?
+
+    // Shown in place of a finished line during long instrumental breaks
+    private let interludeDots = InterludeDotsView()
+    private(set) var isInterlude = false
 
     init() {
         let theme = ThemeManager.shared.theme
@@ -256,10 +263,15 @@ class OverlayWindow: NSWindow {
         container.addSubview(currentLabelB)
         container.addSubview(nextLyricLabel)
         container.addSubview(sourceLabel)
+        interludeDots.alphaValue = 0
+        interludeDots.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(interludeDots)
 
         currentTopA = currentLabelA.topAnchor.constraint(equalTo: container.topAnchor, constant: layout.currentTop)
         currentTopB = currentLabelB.topAnchor.constraint(equalTo: container.topAnchor, constant: layout.currentTop + slideDistance)
         nextTop = nextLyricLabel.topAnchor.constraint(equalTo: container.topAnchor, constant: layout.nextTop)
+        dotsCenterY = interludeDots.centerYAnchor.constraint(
+            equalTo: container.topAnchor, constant: layout.currentTop)
 
         NSLayoutConstraint.activate([
             currentLabelA.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
@@ -273,6 +285,9 @@ class OverlayWindow: NSWindow {
             nextLyricLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
             nextLyricLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
             nextTop,
+
+            interludeDots.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            dotsCenterY,
 
             sourceLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
             sourceLabel.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -4),
@@ -311,6 +326,8 @@ class OverlayWindow: NSWindow {
         // Font changes move the text block; keep it centred in the window
         layout = Self.verticalLayout(for: theme)
         nextTop.constant = layout.nextTop
+        dotsCenterY.constant = (layout.currentTop + layout.nextTop - OverlayLayout.lineGap) / 2
+        interludeDots.apply(color: theme.textColor, shadow: shadow, fontSize: theme.currentLineFontSize)
         if !isAnimating {
             currentTopA.constant = layout.currentTop
             currentTopB.constant = layout.currentTop
@@ -542,8 +559,7 @@ class OverlayWindow: NSWindow {
         gradient.endPoint = CGPoint(x: 1, y: 0.5)
         // Start fully dim (unfilled)
         gradient.colors = [NSColor.white.cgColor, NSColor.white.cgColor,
-                           NSColor.white.withAlphaComponent(0.35).cgColor,
-                           NSColor.white.withAlphaComponent(0.35).cgColor]
+                           OverlayLayout.unsungMaskColor, OverlayLayout.unsungMaskColor]
         gradient.locations = [0, 0, 0.001, 1]
         return gradient
     }
@@ -571,6 +587,8 @@ class OverlayWindow: NSWindow {
             currentLabelB.layer?.mask = nil
             gradientMaskA = nil
             gradientMaskB = nil
+            sweep = nil
+            endInterlude(restoring: useA ? currentLabelA : currentLabelB)
         }
     }
 
@@ -593,34 +611,131 @@ class OverlayWindow: NSWindow {
         CATransaction.commit()
     }
 
-    func updateProgress(_ progress: Double) {
-        let theme = ThemeManager.shared.theme
-        guard theme.karaokeFillEnabled else { return }
+    /// When the running sweep will be where, so a poll that agrees with it can
+    /// leave it alone. Restarting on every poll made the edge stutter and trail
+    /// the song by a whole poll interval.
+    private struct FillSweep {
+        let fill: LineFill
+        let startedAt: TimeInterval
+        func elapsed(now: TimeInterval) -> TimeInterval { fill.elapsed + now - startedAt }
+    }
 
+    func updateFill(_ fill: LineFill, isPlaying: Bool) {
+        guard ThemeManager.shared.theme.karaokeFillEnabled else { return }
         let activeLabel = useA ? currentLabelA : currentLabelB
         guard let mask = activeLabel.layer?.mask as? CAGradientLayer else { return }
 
         syncMask(mask, to: activeLabel)
+        updateInterlude(fill.interludeProgress, label: activeLabel)
 
-        let p = Float(max(0, min(1, progress)))
-        let edge = Float(theme.fillEdgeWidth)
-        let newLocations: [NSNumber] = [0, NSNumber(value: p), NSNumber(value: p + edge), 1]
+        // One poll arrives as several updates, the first still carrying the
+        // previous position, and the other player's poll repeats it too. Only a
+        // new position says anything about where the sweep should be.
+        let isRepeat = fill == lastFillSample
+        lastFillSample = fill
+        if isPlaying, isRepeat, sweep != nil { return }
 
-        // Animate smoothly between poll updates (0.5s interval)
-        let anim = CABasicAnimation(keyPath: "locations")
-        anim.fromValue = mask.presentation()?.locations ?? mask.locations
-        anim.toValue = newLocations
-        anim.duration = 0.5
-        anim.timingFunction = CAMediaTimingFunction(name: .linear)
-        anim.isRemovedOnCompletion = false
-        anim.fillMode = .forwards
+        guard isPlaying, fill.progress < 1 else {
+            // Finished, paused or nothing to sweep: hold still. A finished sweep
+            // is already at rest, so let its last frames play out.
+            // A seek past the end of the line is not that: it snaps to full.
+            if fill.progress >= 1, let sweep, mask.animation(forKey: "karaokeFill") != nil,
+               abs(sweep.elapsed(now: CACurrentMediaTime()) - fill.elapsed) < 0.5 { return }
+            sweep = nil
+            setMask(mask, progress: fill.progress)
+            return
+        }
 
-        // Set model value and add animation
+        let now = CACurrentMediaTime()
+        if let sweep, sweep.fill.sungDuration == fill.sungDuration,
+           mask.animation(forKey: "karaokeFill") != nil || sweep.elapsed(now: now) >= fill.sungDuration,
+           abs(sweep.elapsed(now: now) - fill.elapsed) < Self.fillDriftTolerance {
+            return
+        }
+        startSweep(fill, on: mask, now: now)
+    }
+
+    private static let fillDriftTolerance: TimeInterval = 0.12
+    private static let fillCatchUp: TimeInterval = 0.15
+
+    private func fillStops(_ progress: Double) -> [NSNumber] {
+        LyricPreviewFill.locations(progress: progress, edgeWidth: ThemeManager.shared.theme.fillEdgeWidth)
+            .map { NSNumber(value: Double($0)) }
+    }
+
+    private func setMask(_ mask: CAGradientLayer, progress: Double) {
+        mask.removeAnimation(forKey: "karaokeFill")
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        mask.locations = newLocations
+        mask.locations = fillStops(progress)
         CATransaction.commit()
+    }
+
+    /// One animation from here to the end of the line. Core Animation runs it
+    /// without waking the app, and it follows the song between polls.
+    private func startSweep(_ fill: LineFill, on mask: CAGradientLayer, now: TimeInterval) {
+        let remaining = max(0.05, fill.sungDuration - fill.elapsed)
+        let catchUp = min(Self.fillCatchUp, remaining / 2)
+        let edgeStart = 1 - Double(ThemeManager.shared.theme.fillEdgeWidth)
+        let caughtUp = fill.progress(after: catchUp)
+
+        // Where the edge is now, so a correction glides instead of jumping.
+        // With no sweep running the model value is the truth: on a recycled label
+        // the presentation still reports the line before last.
+        let current = sweep == nil ? mask.locations : mask.presentation()?.locations ?? mask.locations
+        var values: [[NSNumber]] = [current ?? fillStops(0)]
+        var times: [Double] = [0]
+        values.append(fillStops(caughtUp))
+        times.append(catchUp / remaining)
+        if caughtUp < edgeStart {
+            // The soft edge meets the end of the text before the fill does, so
+            // the sweep is two straight segments rather than one.
+            values.append(fillStops(edgeStart))
+            times.append((edgeStart * fill.sungDuration - fill.elapsed) / remaining)
+        }
+        values.append(fillStops(1))
+        times.append(1)
+
+        let anim = CAKeyframeAnimation(keyPath: "locations")
+        anim.values = values
+        anim.keyTimes = times.map { NSNumber(value: $0) }
+        anim.duration = remaining
+        anim.calculationMode = .linear
+
+        setMask(mask, progress: 1)
         mask.add(anim, forKey: "karaokeFill")
+        sweep = FillSweep(fill: fill, startedAt: now)
+    }
+
+    // MARK: - Interlude
+
+    /// Swaps a finished line for three dots that light up one by one.
+    private func updateInterlude(_ progress: Double?, label: NSTextField) {
+        guard let progress else {
+            endInterlude(restoring: label)
+            return
+        }
+        if !isInterlude {
+            isInterlude = true
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.4
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                label.animator().alphaValue = 0
+                interludeDots.animator().alphaValue = 1
+            }
+        }
+        interludeDots.update(progress: progress)
+    }
+
+    /// `label` is nil when a new line is arriving and runs its own transition.
+    private func endInterlude(restoring label: NSTextField?) {
+        guard isInterlude else { return }
+        isInterlude = false
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.2
+            interludeDots.animator().alphaValue = 0
+            label?.animator().alphaValue = 1
+        }
     }
 
     // MARK: - Reset labels to clean state
@@ -663,6 +778,8 @@ class OverlayWindow: NSWindow {
             if isAnimating {
                 resetLabelsToCleanState()
             }
+            endInterlude(restoring: nil)
+            sweep = nil
 
             let incomingLabel = useA ? currentLabelB : currentLabelA
             let activeTop = useA ? currentTopA! : currentTopB!
@@ -698,7 +815,7 @@ class OverlayWindow: NSWindow {
                 mask.removeAnimation(forKey: "karaokeFill")
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                mask.locations = [0, 0, NSNumber(value: Float(theme.fillEdgeWidth)), 1]
+                mask.locations = fillStops(0)
                 CATransaction.commit()
                 syncMask(mask, to: incomingLabel)
             }
@@ -849,6 +966,7 @@ class OverlayWindow: NSWindow {
 
     func showTrackInfo(title: String, artist: String) {
         updateLyrics(current: title, next: artist)
+        updateFill(.complete, isPlaying: false)
     }
 
 }

@@ -373,8 +373,7 @@ final class LyricPreviewStage: NSView {
         gradient.startPoint = CGPoint(x: 0, y: 0.5)
         gradient.endPoint = CGPoint(x: 1, y: 0.5)
         gradient.colors = [NSColor.white.cgColor, NSColor.white.cgColor,
-                           NSColor.white.withAlphaComponent(0.35).cgColor,
-                           NSColor.white.withAlphaComponent(0.35).cgColor]
+                           OverlayLayout.unsungMaskColor, OverlayLayout.unsungMaskColor]
         gradient.locations = [0, 0, 0.001, 1]
         return gradient
     }

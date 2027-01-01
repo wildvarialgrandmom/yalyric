@@ -101,6 +101,9 @@ enum OverlayLayout {
 
     // MARK: - Karaoke fill
 
+    /// Words not sung yet stay readable, just clearly dimmer than sung ones.
+    static let unsungMaskColor = NSColor.white.withAlphaComponent(0.5).cgColor
+
     /// The gradient mask should sweep the text's own extent, not the whole label.
     /// Labels are as wide as the widest of the two lines, so a short line over a
     /// long one would otherwise fill through empty space first.

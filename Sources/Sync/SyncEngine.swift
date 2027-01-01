@@ -12,6 +12,11 @@ public class SyncEngine: ObservableObject {
     @Published public var secondaryLine: String = ""
     @Published public var progress: Double = 0  // 0-1 within current line
 
+    /// The current line's fill, paced by how long it is likely sung for rather
+    /// than by when the next one starts.
+    public private(set) var lineFill: LineFill = .complete
+    private var secondsPerUnit = LineFillPacing.defaultSecondsPerUnit
+
     /// Assigned by `AppDelegate` from the saved setting rather than read from
     /// `AppConfig` here, so the 0.5s sync path stays free of defaults lookups
     /// and the resolution below stays unit testable.
@@ -36,6 +41,8 @@ public class SyncEngine: ObservableObject {
 
     public func setLyrics(_ lyrics: Lyrics?) {
         self.lyrics = lyrics
+        secondsPerUnit = LineFillPacing.secondsPerUnit(lines: lyrics?.lines ?? [])
+        lineFill = .complete
         currentLineIndex = -1
         currentLine = ""
         nextLine = ""
@@ -84,6 +91,7 @@ public class SyncEngine: ObservableObject {
 
         guard let index = lyrics.currentLineIndex(at: adjustedPosition) else {
             // Before first lyric line
+            lineFill = .complete
             currentLineIndex = -1
             currentLine = ""
             nextLine = lyrics.lines.first?.text ?? ""
@@ -106,5 +114,10 @@ public class SyncEngine: ObservableObject {
         if lineDuration > 0 {
             progress = min(1.0, max(0.0, (adjustedPosition - lineStart) / lineDuration))
         }
+        lineFill = LineFill(
+            elapsed: adjustedPosition - lineStart,
+            sungDuration: LineFillPacing.sungDuration(
+                text: lyrics.lines[index].text, lineDuration: lineDuration, secondsPerUnit: secondsPerUnit),
+            lineDuration: index + 1 < lyrics.lines.count ? lineDuration : nil)
     }
 }

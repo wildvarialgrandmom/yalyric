@@ -518,10 +518,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         forEachOverlay { $0.updateSource(lyricsManager.currentLyrics?.source, isSynced: isSynced) }
         menuBarController?.updateSource(lyricsManager.currentLyrics?.source, isSynced: isSynced)
         forEachOverlay { $0.updateLyrics(current: currentLine, next: secondLine) }
-        forEachOverlay { $0.updateProgress(syncEngine.progress) }
+        let isPlaying = playerManager.isPlaying
+        forEachOverlay { $0.updateFill(syncEngine.lineFill, isPlaying: isPlaying) }
         menuBarController?.updateProgress(syncEngine.progress)
         forEachWidget { $0.updateLyrics(lines: lines, currentIndex: index) }
-        forEachWidget { $0.updateProgress(syncEngine.progress) }
+        forEachWidget { $0.updateProgress(syncEngine.lineFill.progress) }
 
         if playerManager.isPlaying {
             menuBarController?.updateCurrentLine(currentLine, isSynced: isSynced)

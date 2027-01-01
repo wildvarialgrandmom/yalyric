@@ -110,7 +110,7 @@ OverlayWindow / DesktopWidget / MenuBarController
 
 - **ThemeManager**: Singleton with `@Published var theme`. Changes debounced 0.3s before UserDefaults save. Display modes subscribe via Combine. 6 presets. Karaoke fill settings preserved across preset switches.
 
-- **OverlayWindow**: Dual A/B label pattern for transitions. CAGradientLayer mask for karaoke fill with CABasicAnimation interpolation. Dynamic width (resizes to fit text, centered). Position changes only when position-related theme properties change (posKey tracking).
+- **OverlayWindow**: Dual A/B label pattern for transitions. CAGradientLayer mask for karaoke fill: one CAKeyframeAnimation per line, paced by `LineFill`'s estimate of how long the line is sung, restarted only when a poll disagrees by more than 0.12s. `InterludeDotsView` replaces a finished line in long breaks. Dynamic width (resizes to fit text, centered). Position changes only when position-related theme properties change (posKey tracking).
 
 ### Important Gotchas
 
