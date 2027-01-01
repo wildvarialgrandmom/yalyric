@@ -8,12 +8,26 @@ struct AudioPulseFrame: Equatable {
     var bands: [Float]
     var bass: Float
     var energy: Float
+    /// Loudness, smoothed enough to light something without flicker.
+    var glow: Float = 0
+
+    /// How surely the song is grooving, faded in and out.
+    var groove: Double = 0
+    /// Counts beats; whole numbers fall on the beat.
+    var beat: Double = 0
+    var beatsPerSecond: Double = 0
+    /// 1 when the accents fall between the beats, as in ska.
+    var offbeat: Double = 0
+    /// 1 right after a burst, fading over a few seconds.
+    var excitement: Double = 0
+    /// Goes up by one with every burst.
+    var burstCount = 0
 
     static let silent = AudioPulseFrame(
         bands: [Float](repeating: 0, count: AudioPulseAnalyzer.bandCount), bass: 0, energy: 0)
 
     var isSilent: Bool {
-        bass < 0.002 && energy < 0.002 && !bands.contains { $0 >= 0.002 }
+        bass < 0.002 && energy < 0.002 && glow < 0.002 && groove < 0.002 && !bands.contains { $0 >= 0.002 }
     }
 }
 
@@ -47,6 +61,13 @@ final class AudioPulseAnalyzer {
     private var imaginary = [Float](repeating: 0, count: fftSize / 2)
     private var power = [Float](repeating: 0, count: fftSize / 2)
 
+    /// This step's raw amplitude per band.
+    private(set) var amplitudes = [Float](repeating: 0, count: bandCount)
+    /// How much louder the spectrum got since the last step, on a log scale.
+    private(set) var onset: (low: Float, mid: Float, all: Float) = (0, 0, 0)
+    private var logSpectrum = [Float](repeating: 0, count: fftSize / 2)
+    private var hasSpectrum = false
+
     // bands, then bass, then energy
     private var peaks = [Float](repeating: 0, count: bandCount + 2)
     private var levels = [Float](repeating: 0, count: bandCount + 2)
@@ -76,9 +97,13 @@ final class AudioPulseAnalyzer {
             }
             raw[Self.bandCount] = amplitude(from: Self.bassRange.lowerBound / binWidth,
                                             to: Self.bassRange.upperBound / binWidth)
+            amplitudes = Array(raw[0..<Self.bandCount])
+            measureOnset(binWidth: binWidth)
             var rms: Float = 0
             vDSP_rmsqv(samples, 1, &rms, vDSP_Length(samples.count))
             raw[Self.bandCount + 1] = rms
+        } else {
+            hasSpectrum = false
         }
 
         let step = Float(max(0, min(0.1, dt)))
@@ -118,6 +143,23 @@ final class AudioPulseAnalyzer {
         // A full-scale sine reads as 1 after the window's gain of one half
         var scale = 4 / Float(Self.fftSize * Self.fftSize)
         vDSP_vsmul(power, 1, &scale, &power, 1, vDSP_Length(Self.fftSize / 2))
+    }
+
+    private func measureOnset(binWidth: Float) {
+        var sums: (low: Float, mid: Float, all: Float) = (0, 0, 0)
+        var counts: (low: Float, mid: Float, all: Float) = (0, 0, 0)
+        let last = min(power.count - 1, Int(8000 / binWidth))
+        for bin in 1...max(1, last) {
+            let now = log(1 + 1000 * sqrt(power[bin]))
+            let rise = hasSpectrum ? max(0, now - logSpectrum[bin]) : 0
+            logSpectrum[bin] = now
+            let frequency = Float(bin) * binWidth
+            sums.all += rise; counts.all += 1
+            if frequency >= 40, frequency <= 150 { sums.low += rise; counts.low += 1 }
+            if frequency >= 1500, frequency <= 6000 { sums.mid += rise; counts.mid += 1 }
+        }
+        hasSpectrum = true
+        onset = (sums.low / max(1, counts.low), sums.mid / max(1, counts.mid), sums.all / max(1, counts.all))
     }
 
     /// The loudest bin between two fractional bin positions. The lowest bands

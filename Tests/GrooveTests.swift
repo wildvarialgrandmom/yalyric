@@ -1,0 +1,255 @@
+import XCTest
+@testable import yalyricLib
+
+/// Synthetic songs: simple drums, guitar and noise with a fixed random seed.
+struct TestSong {
+    static let rate = 48000.0
+    private(set) var samples: [Float]
+    private var seed: UInt64 = 7
+
+    init(seconds: Double) { samples = [Float](repeating: 0, count: Int(seconds * Self.rate)) }
+
+    private mutating func noise() -> Double {
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        return Double(seed >> 33) / Double(1 << 30) - 1
+    }
+
+    private mutating func add(at time: Double, length: Double, _ value: (Double, Double) -> Double) {
+        let start = Int(time * Self.rate)
+        for i in 0..<Int(length * Self.rate) where start + i >= 0 && start + i < samples.count {
+            samples[start + i] += Float(value(Double(i) / Self.rate, noise()))
+        }
+    }
+
+    mutating func kick(_ time: Double, _ gain: Double = 0.5) {
+        add(at: time, length: 0.15) { t, _ in gain * exp(-t * 25) * sin(2 * Double.pi * 70 * t) }
+    }
+
+    mutating func snare(_ time: Double, _ gain: Double = 0.35) {
+        add(at: time, length: 0.15) { t, n in
+            let tone: Double = 0.4 * sin(2 * Double.pi * 190 * t)
+            return gain * exp(-t * 30) * (n + tone)
+        }
+    }
+
+    mutating func hat(_ time: Double, _ gain: Double = 0.06) {
+        add(at: time, length: 0.04) { t, n in gain * exp(-t * 90) * n }
+    }
+
+    /// A short scratchy chord, the ska upstroke.
+    mutating func chop(_ time: Double, _ gain: Double = 0.25) {
+        add(at: time, length: 0.07) { t, n in
+            var chord = 0.3 * n
+            for f in [440.0, 554, 660, 1320, 2217, 3300] { chord += 0.25 * sin(2 * Double.pi * f * t) }
+            return gain * exp(-t * 30) * chord
+        }
+    }
+
+    mutating func pad(_ time: Double, _ length: Double, _ gain: Double) {
+        add(at: time, length: length) { t, _ in
+            let root: Double = sin(2 * Double.pi * 220 * t), fifth: Double = sin(2 * Double.pi * 330 * t)
+            return gain * min(1, t / 0.5) * (root + fifth)
+        }
+    }
+
+    mutating func hiss(_ time: Double, _ length: Double, _ gain: Double) {
+        add(at: time, length: length) { _, n in gain * n }
+    }
+
+    mutating func ska(from start: Double, to end: Double, tempo: Double, gain: Double = 1) {
+        let beat = 60 / tempo
+        var time = start
+        while time < end - 0.01 {
+            kick(time, 0.5 * gain)
+            chop(time + beat / 2, 0.25 * gain)
+            time += beat
+        }
+    }
+
+    mutating func rock(from start: Double, to end: Double, tempo: Double, gain: Double = 1) {
+        let beat = 60 / tempo
+        var time = start, count = 0
+        while time < end - 0.01 {
+            if count % 2 == 0 { kick(time, 0.5 * gain) } else { snare(time, 0.35 * gain) }
+            hat(time, 0.06 * gain)
+            hat(time + beat / 2, 0.06 * gain)
+            time += beat
+            count += 1
+        }
+    }
+
+    mutating func wall(_ time: Double, _ length: Double, _ gain: Double = 0.2) { hiss(time, length, gain) }
+}
+
+struct Listening {
+    var bursts: [Double] = []
+    var grooveStart: Double?
+    var grooveEnd: Double?
+    var tempo = 0.0
+    var confidence = 0.0
+    var offbeat = 0.0
+    var loudestGroove = 0.0
+    /// Distance from the nearest true beat, in beats, over the last seconds.
+    var beatErrors: [Double] = []
+
+    init(_ song: TestSong, trueTempo: Double? = nil) {
+        let engine = AudioPulseEngine(sampleRate: TestSong.rate)
+        let chunk = 512
+        var start = 0
+        while start + chunk <= song.samples.count {
+            engine.feed(Array(song.samples[start..<(start + chunk)]))
+            start += chunk
+            let now = Double(start) / TestSong.rate
+            for event in engine.takeEvents() {
+                switch event {
+                case .burst: bursts.append(now)
+                case .groove: if grooveStart == nil { grooveStart = now }
+                case .grooveEnded: grooveEnd = now
+                }
+            }
+            loudestGroove = max(loudestGroove, engine.frame.groove)
+            if engine.groove.isGrooving {
+                tempo = engine.groove.tempo ?? 0
+                confidence = engine.groove.confidence
+                offbeat = engine.groove.offbeat
+                if let trueTempo, let grooveStart, now > grooveStart + 2 {
+                    let error = engine.frame.beat - now * trueTempo / 60
+                    beatErrors.append(error - error.rounded())
+                }
+            }
+        }
+    }
+}
+
+final class GrooveTests: XCTestCase {
+    func testSkaBeat() {
+        var song = TestSong(seconds: 16)
+        song.ska(from: 0, to: 16, tempo: 180)
+        let heard = Listening(song, trueTempo: 180)
+        XCTAssertLessThan(heard.grooveStart ?? 99, 6)
+        XCTAssertNil(heard.grooveEnd)
+        XCTAssertEqual(heard.tempo, 180, accuracy: 1)
+        XCTAssertGreaterThan(heard.offbeat, 0.8)
+        XCTAssertEqual(heard.bursts.count, 0)
+        // Within 30ms of the true beat, before the display lead is added
+        XCTAssertLessThan(heard.beatErrors.map(abs).max() ?? 1, 0.03 * 3)
+    }
+
+    func testRockBeatIsNotOffbeat() {
+        var song = TestSong(seconds: 16)
+        song.rock(from: 0, to: 16, tempo: 110)
+        let heard = Listening(song, trueTempo: 110)
+        XCTAssertEqual(heard.tempo, 110, accuracy: 1)
+        XCTAssertLessThan(heard.offbeat, 0.2)
+        XCTAssertEqual(heard.bursts.count, 0)
+        XCTAssertLessThan(heard.beatErrors.map(abs).max() ?? 1, 0.03 * 110 / 60)
+    }
+
+    func testFastPunk() {
+        var song = TestSong(seconds: 12)
+        song.rock(from: 0, to: 12, tempo: 200)
+        XCTAssertEqual(Listening(song).tempo, 200, accuracy: 1)
+    }
+
+    func testNoBeatNoGroove() {
+        var held = TestSong(seconds: 12)
+        held.pad(0, 12, 0.15)
+        XCTAssertNil(Listening(held).grooveStart)
+        var loud = TestSong(seconds: 30)
+        loud.wall(0, 30)
+        let heard = Listening(loud)
+        XCTAssertNil(heard.grooveStart)
+        XCTAssertEqual(heard.bursts.count, 0)
+    }
+
+    func testAlwaysLoudMusicNeverBursts() {
+        var song = TestSong(seconds: 30)
+        song.wall(0, 30, 0.15)
+        song.ska(from: 0, to: 30, tempo: 180)
+        let heard = Listening(song)
+        XCTAssertNotNil(heard.grooveStart)
+        XCTAssertEqual(heard.bursts.count, 0)
+    }
+
+    func testGrooveEndsWhenTheBeatDoes() {
+        var song = TestSong(seconds: 20)
+        song.ska(from: 0, to: 12, tempo: 180)
+        song.pad(12, 8, 0.15)
+        let end = Listening(song).grooveEnd ?? 0
+        XCTAssertGreaterThan(end, 12.5)
+        XCTAssertLessThan(end, 16)
+    }
+
+    func testBurstWhenTheBandComesIn() {
+        var song = TestSong(seconds: 18)
+        song.rock(from: 0, to: 12, tempo: 170, gain: 0.25)
+        song.rock(from: 12, to: 18, tempo: 170)
+        song.wall(12, 6, 0.1)
+        let bursts = Listening(song).bursts
+        XCTAssertEqual(bursts.count, 1)
+        XCTAssertEqual(bursts.first ?? 0, 12.03, accuracy: 0.08)
+    }
+
+    func testBurstAfterASuddenStop() {
+        var song = TestSong(seconds: 16)
+        let beat = 60.0 / 180
+        song.ska(from: 0, to: 30 * beat, tempo: 180)
+        song.ska(from: 32 * beat, to: 16, tempo: 180)
+        song.snare(32 * beat)
+        song.chop(32 * beat)
+        let bursts = Listening(song).bursts
+        XCTAssertEqual(bursts.count, 1)
+        XCTAssertEqual(bursts.first ?? 0, 32 * beat + 0.03, accuracy: 0.08)
+    }
+
+    func testBurstsWaitForEachOtherAndForARestart() {
+        let detector = BurstDetector(stepRate: 100)
+        func run(_ seconds: Double, _ amplitude: Double, hitFirst: Bool = false) -> Int {
+            (0..<Int(seconds * 100)).filter { step in
+                detector.step(power: amplitude * amplitude, onset: hitFirst && step == 0 ? 2 : 0.05,
+                              bands: [Float](repeating: Float(amplitude) / 4, count: 24))
+            }.count
+        }
+        XCTAssertEqual(run(4, 0.05), 0)
+        XCTAssertEqual(run(1, 0.3, hitFirst: true), 1)
+        XCTAssertEqual(run(1, 0.02), 0)
+        XCTAssertEqual(run(1, 0.9, hitFirst: true), 0)  // cooling down
+        detector.reset()
+        XCTAssertEqual(run(1.5, 0.05), 0)
+        XCTAssertEqual(run(1, 0.5, hitFirst: true), 0)  // just restarted
+    }
+
+    func testPosesRestAndReturn() {
+        XCTAssertEqual(PulseMotion.burstEnvelope(-0.1), 0)
+        XCTAssertEqual(PulseMotion.burstEnvelope(0.03), 1, accuracy: 0.01)
+        XCTAssertLessThan(abs(PulseMotion.burstEnvelope(0.25)), 0.25)
+        XCTAssertEqual(PulseMotion.burstEnvelope(0.6), 0)
+        let left = PulseMotion.burst(piece: 0, offset: -1, seed: 1, time: 0.03)
+        let right = PulseMotion.burst(piece: 9, offset: 1, seed: 1, time: 0.03)
+        XCTAssertEqual(left.x, -0.5, accuracy: 0.01)
+        XCTAssertEqual(right.x, 0.5, accuracy: 0.01)
+    }
+
+    func testSkankingAlternates() {
+        let even = PulseMotion.groove(piece: 0, of: 8, beat: 0.5, offbeat: 1)
+        let odd = PulseMotion.groove(piece: 1, of: 8, beat: 0.5, offbeat: 1)
+        XCTAssertEqual(even.y, PulseMotion.hop, accuracy: 0.001)
+        XCTAssertEqual(odd.y, 0, accuracy: 0.001)
+        XCTAssertEqual(PulseMotion.groove(piece: 1, of: 8, beat: 1.5, offbeat: 1).y, PulseMotion.hop, accuracy: 0.001)
+        XCTAssertEqual(PulseMotion.groove(piece: 0, of: 8, beat: 0.5, offbeat: 0).y, 0, accuracy: 0.001)
+    }
+
+    func testNothingFlickers() {
+        // Glow under a 180 BPM beat: count full swings of more than 10%
+        var song = TestSong(seconds: 12)
+        song.ska(from: 0, to: 12, tempo: 180)
+        let engine = AudioPulseEngine(sampleRate: TestSong.rate)
+        var values: [Float] = []
+        for start in stride(from: 0, to: song.samples.count - 480, by: 480) {
+            engine.feed(Array(song.samples[start..<(start + 480)]))
+            values.append(engine.frame.glow)
+        }
+        let settled = values.dropFirst(300)
+        XCTAssertLessThan((settled.max()! - settled.min()!) * Float(PulseMotion.maxGlow), 0.1)
+    }
+}

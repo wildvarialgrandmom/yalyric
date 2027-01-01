@@ -405,7 +405,7 @@ struct AppearanceTab: View {
 
             if AudioPulseController.isSupported {
                 Section("Audio Pulse") {
-                    Toggle("Audio pulse", isOn: $themeManager.theme.audioPulseEnabled)
+                    Toggle("Groove with the music", isOn: $themeManager.theme.audioPulseEnabled)
                     if themeManager.theme.audioPulseEnabled {
                         LabeledSlider(
                             label: "Strength",
@@ -414,7 +414,8 @@ struct AppearanceTab: View {
                             format: "%.0f%%",
                             displayMultiplier: 100
                         )
-                        Text("The current line moves with Spotify's sound. It is analysed in memory and never recorded.")
+                        Toggle("Burst effects", isOn: $themeManager.theme.audioBurstEnabled)
+                        Text("The current line sways to a clear beat and bursts when the song explodes. Spotify's sound is analysed in memory and never recorded.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         if let notice = audioPulse.notice {

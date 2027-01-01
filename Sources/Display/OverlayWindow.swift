@@ -59,6 +59,8 @@ class OverlayWindow: NSWindow {
     private var pulseViewB: PulseTextView?
     /// Titles and messages share the current line but never move.
     private var showsLyric = false
+    private var seenBursts = 0
+    private var burst: (time: TimeInterval, seed: Int)?
 
     init() {
         let theme = ThemeManager.shared.theme
@@ -762,6 +764,7 @@ class OverlayWindow: NSWindow {
         guard let pulseViewA, let pulseViewB else { return false }
         let strength = Double(ThemeManager.shared.theme.audioPulseStrength)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        updateBurst(frame, dt: dt, strength: strength, reduceMotion: reduceMotion)
         for (label, view) in [(currentLabelA, pulseViewA), (currentLabelB, pulseViewB)] {
             let isCurrent = label === (useA ? currentLabelA : currentLabelB)
             var fill: (locations: [NSNumber], text: CGRect)?
@@ -772,9 +775,35 @@ class OverlayWindow: NSWindow {
                 fill = (locations, mask.frame.insetBy(dx: margin, dy: margin))
             }
             view.advance(frame, dt: dt, active: isCurrent && showsLyric && !isInterlude,
-                         strength: strength, reduceMotion: reduceMotion, fill: fill)
+                         strength: strength, reduceMotion: reduceMotion, burst: burst, fill: fill)
         }
         return !(pulseViewA.isAtRest && pulseViewB.isAtRest)
+    }
+
+    private func updateBurst(_ frame: AudioPulseFrame, dt: TimeInterval, strength: Double, reduceMotion: Bool) {
+        if let running = burst {
+            let time = running.time + dt
+            burst = time < 1 ? (time, running.seed) : nil
+        }
+        let isNew = frame.burstCount > seenBursts
+        seenBursts = frame.burstCount
+        guard isNew, ThemeManager.shared.theme.audioBurstEnabled, strength > 0,
+              showsLyric, !isInterlude, isVisible, alphaValue > 0.5 else { return }
+        burst = (0, frame.burstCount)
+        guard !reduceMotion else { return }
+
+        let theme = ThemeManager.shared.theme
+        let label = useA ? currentLabelA : currentLabelB
+        let width = OverlayLayout.requiredLabelWidth(for: label.stringValue, font: theme.currentLineFont, letterSpacing: theme.letterSpacing)
+        guard width > 0 else { return }
+        // Where the line rests, even if it is still sliding in
+        let bounds = container.bounds
+        let text = NSRect(x: bounds.midX - min(width, label.bounds.width) / 2,
+                          y: bounds.maxY - layout.currentTop - label.bounds.height,
+                          width: min(width, label.bounds.width), height: label.bounds.height)
+        BurstWindow.show(around: convertToScreen(container.convert(text, to: nil)), color: theme.textColor,
+                         em: theme.currentLineFontSize, strength: CGFloat(min(1, strength + 0.2)),
+                         seed: frame.burstCount, over: self)
     }
 
     // MARK: - Interlude

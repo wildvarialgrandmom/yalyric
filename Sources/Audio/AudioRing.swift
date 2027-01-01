@@ -15,7 +15,7 @@ final class AudioRing: @unchecked Sendable {
     private var written = 0
     private var heardSound = false
 
-    init(capacity: Int = 8192) {
+    init(capacity: Int = 32768) {
         self.capacity = capacity
         samples = .allocate(capacity: capacity)
         samples.initialize(repeating: 0, count: capacity)
@@ -47,17 +47,14 @@ final class AudioRing: @unchecked Sendable {
         os_unfair_lock_unlock(lock)
     }
 
-    /// Copies the newest samples, oldest first, and returns how many have been
-    /// written in total so the caller can tell a stalled stream from a live one.
-    func readLatest(into out: inout [Float]) -> Int {
+    /// Everything written since `cursor`, oldest first, and moves the cursor.
+    /// A reader that fell a whole buffer behind gets only what is still there.
+    func read(after cursor: inout Int) -> [Float] {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
-        let count = min(out.count, capacity)
-        for i in 0..<count {
-            let position = written - count + i
-            out[i] = position >= 0 ? samples[position % capacity] : 0
-        }
-        return written
+        let start = max(cursor > written ? 0 : cursor, written - capacity)
+        cursor = written
+        return (start..<written).map { samples[$0 % capacity] }
     }
 
     /// Whether anything but pure digital silence arrived since the last call.

@@ -63,6 +63,7 @@ enum AppConfig {
                 ("fillEdgeWidth", get(Theme.fillEdgeWidth)),
                 ("audioPulseEnabled", get(Theme.audioPulseEnabled)),
                 ("audioPulseStrength", get(Theme.audioPulseStrength)),
+                ("audioBurstEnabled", get(Theme.audioBurstEnabled)),
                 ("shadowBlurRadius", get(Theme.shadowBlurRadius)),
             ]),
             ("shortcuts", "Global keyboard shortcuts", [
@@ -142,6 +143,7 @@ enum AppConfig {
         static let fillEdgeWidth = Key<Double>("theme.fillEdgeWidth", default: 0.06)
         static let audioPulseEnabled = Key<Bool>("theme.audioPulseEnabled", default: false)
         static let audioPulseStrength = Key<Double>("theme.audioPulseStrength", default: 0.6)
+        static let audioBurstEnabled = Key<Bool>("theme.audioBurstEnabled", default: true)
         static let shadowBlurRadius = Key<Double>("theme.shadowBlurRadius", default: 4)
         static let shadowOffsetX = Key<Double>("theme.shadowOffsetX", default: 0)
         static let shadowOffsetY = Key<Double>("theme.shadowOffsetY", default: -1)

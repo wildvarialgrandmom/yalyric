@@ -92,14 +92,15 @@ final class AudioPulseTests: XCTestCase {
 
     func testRingKeepsTheNewestSamplesAndMixesToMono() {
         let ring = AudioRing(capacity: 8)
-        var out = [Float](repeating: 9, count: 4)
         XCTAssertFalse(ring.takeHeardSound())
         for i in 0..<6 {
             let frames: [Float] = [Float(i), Float(i) + 2, Float(i) + 0.5, Float(i) + 2.5]
             ring.write(frames, frames: 2, channels: 2)
         }
-        XCTAssertEqual(ring.readLatest(into: &out), 12)
-        XCTAssertEqual(out, [5, 5.5, 6, 6.5])
+        var cursor = 0
+        XCTAssertEqual(ring.read(after: &cursor).suffix(4), [5, 5.5, 6, 6.5])
+        XCTAssertEqual(cursor, 12)
+        XCTAssertTrue(ring.read(after: &cursor).isEmpty)
         XCTAssertTrue(ring.takeHeardSound())
         XCTAssertFalse(ring.takeHeardSound())
     }

@@ -19,13 +19,17 @@ final class AudioPulseController: NSObject, ObservableObject {
     /// whether anything is still moving.
     var onFrame: ((AudioPulseFrame, TimeInterval) -> Bool)?
 
-    private let analyzer = AudioPulseAnalyzer()
-    private var samples = [Float](repeating: 0, count: AudioPulseAnalyzer.fftSize)
-    private var sampleRate: Double = 48000
+    private var engine = AudioPulseEngine(sampleRate: 48000)
+    private var clock = BeatClock()
+    private var outputLatency: TimeInterval = 0
+    /// Bursts waiting for the speakers to catch up.
+    private var heldBursts: [(due: CFTimeInterval, count: Int)] = []
+    private var shownBursts = 0
     private var stopLinkAction: (() -> Void)?  // `CADisplayLink` is macOS 14 and the app runs on 13
     private weak var linkedView: NSView?
     private var lastTick: CFTimeInterval = 0
-    private var lastWritten = 0
+    private var cursor = 0
+    private var hasHeard = false
     private var lastAudio: CFTimeInterval = 0
     private var tapStorage: AnyObject?
     private(set) var isListening = false
@@ -74,9 +78,13 @@ final class AudioPulseController: NSObject, ObservableObject {
     private func handle(_ event: SpotifyAudioTap.Event) {
         guard isListening else { return }
         switch event {
-        case .started(let rate):
-            sampleRate = rate
-            lastWritten = 0
+        case .started(let rate, let latency):
+            engine = AudioPulseEngine(sampleRate: rate)
+            outputLatency = latency
+            heldBursts = []
+            shownBursts = 0
+            cursor = 0
+            hasHeard = false
             silence.restarted(at: CACurrentMediaTime())
         case .noSource:
             YalyricLog.info("[yalyric] Audio pulse: no Spotify audio process yet")
@@ -111,25 +119,79 @@ final class AudioPulseController: NSObject, ObservableObject {
         let dt = lastTick == 0 ? 1.0 / 60 : now - lastTick
         lastTick = now
 
-        var heard = false
         if #available(macOS 14.2, *), isListening {
-            let written = tap.ring.readLatest(into: &samples)
-            if written != lastWritten { lastAudio = now; lastWritten = written }
-            heard = written > 0 && now - lastAudio < 0.1  // a stalled stream repeats old samples
+            let samples = tap.ring.read(after: &cursor)
+            if !samples.isEmpty {
+                lastAudio = now
+                engine.feed(samples)
+            } else if now - lastAudio > 0.1 {
+                engine.idle(dt)
+            }
             watchForSilence(now: now)
+        } else {
+            engine.idle(dt)
         }
-        let frame = analyzer.process(heard ? samples : nil, sampleRate: sampleRate, dt: dt)
+        for event in engine.takeEvents() { note(event) }
+
+        var frame = engine.frame
+        clock.advance(to: frame, lead: Self.pipelineDelay - outputLatency, dt: dt)
+        frame.beat = clock.beat
+        if frame.burstCount != (heldBursts.last?.count ?? shownBursts) {
+            heldBursts.append((now + max(0, outputLatency - Self.pipelineDelay), frame.burstCount))
+        }
+        while let next = heldBursts.first, next.due <= now {
+            shownBursts = next.count
+            heldBursts.removeFirst()
+        }
+        frame.burstCount = shownBursts
+
         let moving = onFrame?(frame, dt) ?? false
         if !isListening, frame.isSilent, !moving {
-            analyzer.reset()
+            engine.restart()
             stopLink()
         }
+    }
+
+    /// From a sound passing through the tap to its movement reaching the screen:
+    /// half an analysis window, a step, and a frame or two.
+    private static let pipelineDelay: TimeInterval = 0.035
+
+    /// Numbers only; the sound itself is never kept.
+    private func note(_ event: AudioPulseEngine.Event) {
+        switch event {
+        case .groove(let tempo, let offbeat):
+            YalyricLog.info(String(format: "[yalyric] Audio pulse: groove at %.0f BPM, off-beat %.1f", tempo, offbeat))
+        case .grooveEnded:
+            YalyricLog.info("[yalyric] Audio pulse: groove ended")
+        case .burst(let rise):
+            YalyricLog.info(String(format: "[yalyric] Audio pulse: burst (%+.1f dB)", rise))
+        }
+    }
+
+    // MARK: - Jumps in playback
+
+    private var lastPosition: (track: String, position: TimeInterval, at: CFTimeInterval)?
+
+    /// A new song or a seek is not a change in the music, so start afresh.
+    func notePlayback(track: String, position: TimeInterval) {
+        let now = CACurrentMediaTime()
+        // The same poll arrives more than once; see `OverlayWindow.updateFill`
+        if let last = lastPosition, last.track == track, last.position == position { return }
+        if let last = lastPosition,
+           last.track != track || abs(position - last.position - (now - last.at)) > 1.5 {
+            engine.restart()
+        }
+        lastPosition = (track, position, now)
     }
 
     @available(macOS 14.2, *)
     private func watchForSilence(now: CFTimeInterval) {
         switch silence.step(now: now, heard: tap.ring.takeHeardSound()) {
         case .hearing:
+            if !hasHeard {
+                hasHeard = true
+                YalyricLog.info("[yalyric] Audio pulse: hearing Spotify")
+            }
             if notice != nil { notice = nil }
         case .waiting:
             break

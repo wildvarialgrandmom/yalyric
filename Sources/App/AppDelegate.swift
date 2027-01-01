@@ -418,6 +418,9 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 && self.playerManager.isPlaying && self.playerManager.activePlayerName == "Spotify"
                 && self.playerManager.currentTrack != nil
                 && self.overlayWindow != nil && !self.isOverlayHidden && !self.allDisplaysHidden
+            if listen, let track = self.playerManager.currentTrack {
+                AudioPulseController.shared.notePlayback(track: track.id, position: self.playerManager.playbackPosition)
+            }
             AudioPulseController.shared.update(listen: listen, view: self.overlayWindow?.contentView)
         }
     }

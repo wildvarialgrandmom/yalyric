@@ -79,6 +79,7 @@ struct Theme: Equatable {
             && lhs.fillEdgeWidth == rhs.fillEdgeWidth
             && lhs.audioPulseEnabled == rhs.audioPulseEnabled
             && lhs.audioPulseStrength == rhs.audioPulseStrength
+            && lhs.audioBurstEnabled == rhs.audioBurstEnabled
     }
 
     // Typography
@@ -113,6 +114,7 @@ struct Theme: Equatable {
     // Audio pulse
     var audioPulseEnabled: Bool = false
     var audioPulseStrength: CGFloat = 0.6
+    var audioBurstEnabled: Bool = true
 
     // Layout
     var overlayPosition: OverlayPosition = .bottomCenter
@@ -256,6 +258,7 @@ class ThemeManager: ObservableObject {
         d.set(Double(theme.fillEdgeWidth), forKey: "theme.fillEdgeWidth")
         d.set(theme.audioPulseEnabled, forKey: "theme.audioPulseEnabled")
         d.set(Double(theme.audioPulseStrength), forKey: "theme.audioPulseStrength")
+        d.set(theme.audioBurstEnabled, forKey: "theme.audioBurstEnabled")
         d.set(Double(theme.shadowBlurRadius), forKey: "theme.shadowBlurRadius")
         d.set(Double(theme.shadowOffsetX), forKey: "theme.shadowOffsetX")
         d.set(Double(theme.shadowOffsetY), forKey: "theme.shadowOffsetY")
@@ -315,6 +318,9 @@ class ThemeManager: ObservableObject {
         let few = d.double(forKey: "theme.fillEdgeWidth")
         if few > 0 { t.fillEdgeWidth = CGFloat(few) }
         t.audioPulseEnabled = d.bool(forKey: "theme.audioPulseEnabled")
+        if d.object(forKey: "theme.audioBurstEnabled") != nil {
+            t.audioBurstEnabled = d.bool(forKey: "theme.audioBurstEnabled")
+        }
         if d.object(forKey: "theme.audioPulseStrength") != nil {
             t.audioPulseStrength = CGFloat(min(1, max(0, d.double(forKey: "theme.audioPulseStrength"))))
         }
@@ -341,6 +347,7 @@ class ThemeManager: ObservableObject {
             // Preserve karaoke fill and audio pulse — feature toggles, not styles
             newTheme.audioPulseEnabled = theme.audioPulseEnabled
             newTheme.audioPulseStrength = theme.audioPulseStrength
+            newTheme.audioBurstEnabled = theme.audioBurstEnabled
             newTheme.karaokeFillEnabled = theme.karaokeFillEnabled
             newTheme.fillEdgeWidth = theme.fillEdgeWidth
             theme = newTheme

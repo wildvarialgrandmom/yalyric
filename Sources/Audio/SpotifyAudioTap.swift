@@ -11,7 +11,9 @@ final class SpotifyAudioTap: @unchecked Sendable {
     static let bundleID = "com.spotify.client"
 
     enum Event: Equatable {
-        case started(sampleRate: Double)
+        /// `outputLatency` is how long a sample takes from here to the speakers,
+        /// which is a few milliseconds for wires and much more for Bluetooth.
+        case started(sampleRate: Double, outputLatency: TimeInterval)
         /// Spotify has no audio process yet; the tap builds itself when one appears.
         case noSource
         case failed(String)
@@ -107,7 +109,7 @@ final class SpotifyAudioTap: @unchecked Sendable {
         do {
             let rate = try build(source)
             built = source
-            report(.started(sampleRate: rate))
+            report(.started(sampleRate: rate, outputLatency: Self.outputLatency(of: source)))
         } catch {
             tearDown()
             report(.failed("\(error)"))
@@ -215,6 +217,25 @@ final class SpotifyAudioTap: @unchecked Sendable {
         YalyricLog.info("[yalyric] Audio pulse: tapping \(source.processes.count) Spotify process(es), "
             + "\(format.mChannelsPerFrame) ch at \(Int(format.mSampleRate)) Hz, device \(Int(rate)) Hz")
         return rate > 0 ? rate : format.mSampleRate
+    }
+
+    private static func outputLatency(of source: Source) -> TimeInterval {
+        func frames(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Double {
+            var address = Self.address(selector, scope: kAudioObjectPropertyScopeOutput)
+            var value: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
+            guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr else { return 0 }
+            return Double(value)
+        }
+        var total = frames(source.device, kAudioDevicePropertyLatency)
+            + frames(source.device, kAudioDevicePropertySafetyOffset)
+            + frames(source.device, kAudioDevicePropertyBufferFrameSize)
+        var address = Self.address(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
+        var stream = AudioObjectID(0), size = UInt32(MemoryLayout<AudioObjectID>.size)
+        // Only the first stream fits, and it is the one that plays
+        if AudioObjectGetPropertyData(source.device, &address, 0, nil, &size, &stream) == noErr, stream != 0 {
+            total += frames(stream, kAudioStreamPropertyLatency)
+        }
+        return source.sampleRate > 0 ? min(0.5, total / source.sampleRate) : 0
     }
 
     /// Some output devices also have a microphone. Switch every stream but the

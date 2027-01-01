@@ -56,3 +56,74 @@ enum PulseMotion {
         return starts
     }
 }
+
+// MARK: - Groove and bursts
+
+extension PulseMotion {
+    /// Where one piece of text is, relative to rest. Distances in em, y up.
+    struct Pose: Equatable {
+        var x = 0.0
+        var y = 0.0
+        var scale = 1.0
+        var angle = 0.0  // radians
+    }
+
+    static let sway = 0.12        // em
+    static let tilt = 1.2         // degrees
+    static let hop = 0.14         // em
+    /// How far the wave trails from the first piece to the last, in beats.
+    static let waveDelay = 0.35
+
+    /// Side to side once every two beats, each piece a little after the one
+    /// before it. When the accents fall between beats, odd and even pieces take
+    /// turns hopping on them, like skanking.
+    static func groove(piece: Int, of count: Int, beat: Double, offbeat: Double) -> Pose {
+        let along = count > 1 ? Double(piece) / Double(count - 1) : 0
+        let x = sway * cos(.pi * (beat - waveDelay * along))
+        let nearest = (beat - 0.5).rounded()          // the off-beat closest to now
+        let away = beat - 0.5 - nearest
+        var y = 0.0
+        if abs(away) < 0.25, (Int(nearest) + piece) % 2 == 0 {
+            y = hop * offbeat * pow(cos(2 * .pi * away), 2)
+        }
+        return Pose(x: x, y: y)
+    }
+
+    /// The whole line's tilt in radians, limited so a long line's ends do not
+    /// travel further than a short one's.
+    static func tilt(beat: Double, halfWidth: Double) -> Double {
+        let limit = min(tilt * .pi / 180, atan(0.12 / max(0.1, halfWidth)))
+        return -limit * cos(.pi * (beat - waveDelay / 2))
+    }
+
+    static let burstSeconds = 0.6
+    static let burstReach = 0.5   // em
+    static let burstScale = 0.25
+
+    /// 1 at the hit, then a damped spring back to 0; readable again by 0.25s.
+    static func burstEnvelope(_ time: TimeInterval) -> Double {
+        guard time >= 0, time < burstSeconds else { return 0 }
+        let attack = min(1, time / 0.03)
+        let settle = min(1, (burstSeconds - time) / 0.15)
+        return attack * settle * exp(-7 * max(0, time - 0.03)) * cos(2 * .pi * 1.6 * max(0, time - 0.03))
+    }
+
+    /// `offset` is the piece's distance from the line's centre, -1...1.
+    static func burst(piece: Int, offset: Double, seed: Int, time: TimeInterval) -> Pose {
+        let envelope = burstEnvelope(time)
+        guard envelope != 0 else { return Pose() }
+        let away = offset == 0 ? 0 : (offset > 0 ? 1.0 : -1.0) * (0.35 + 0.65 * abs(offset))
+        return Pose(x: burstReach * away * envelope,
+                    y: burstReach * 0.35 * random(piece, seed, 1) * envelope,
+                    scale: 1 + burstScale * envelope,
+                    angle: 14 * .pi / 180 * random(piece, seed, 2) * envelope)
+    }
+
+    /// -1...1, the same every time for the same inputs.
+    static func random(_ a: Int, _ b: Int, _ c: Int) -> Double {
+        var hash = UInt64(bitPattern: Int64(a &* 73_856_093 ^ b &* 19_349_663 ^ c &* 83_492_791))
+        hash = (hash ^ (hash >> 30)) &* 0xbf58_476d_1ce4_e5b9
+        hash = (hash ^ (hash >> 27)) &* 0x94d0_49bb_1331_11eb
+        return Double((hash ^ (hash >> 31)) >> 12) / Double(1 << 51) - 1
+    }
+}

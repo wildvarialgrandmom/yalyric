@@ -15,6 +15,7 @@ final class PulseTextView: NSView {
     private let stage = CALayer()
     private var pieces: [CALayer] = []
     private var drawnKey: Key?
+    private var textWidth: CGFloat = 1
     private var content = Content(text: NSAttributedString(), color: .white, em: 24, letterSpacing: 0)
 
     /// Fades the motion in after a line change and out when it no longer applies.
@@ -80,14 +81,17 @@ final class PulseTextView: NSView {
 
     /// - Parameters:
     ///   - active: whether this line should be moving at all
+    ///   - burst: the running burst, if any: seconds since the hit and its seed
     ///   - fill: the label mask's current gradient stops and the unit range they
     ///     span, or nil when the whole line counts as sung
-    func advance(_ frame: AudioPulseFrame, dt: TimeInterval, active: Bool, strength: Double,
-                 reduceMotion: Bool, fill: (locations: [NSNumber], text: CGRect)?) {
+    func advance(_ frame: AudioPulseFrame, dt: TimeInterval, active: Bool, strength: Double, reduceMotion: Bool,
+                 burst: (time: TimeInterval, seed: Int)?, fill: (locations: [NSNumber], text: CGRect)?) {
         let step = dt / 0.25
         gain = active ? min(1, gain + step) : max(0, gain - step)
         let amount = gain * strength
-        let resting = amount == 0 || frame.isSilent
+        // A line that arrives mid-burst joins it at once; one on its way out lets go
+        let burstAmount = burst == nil ? 0 : (active ? strength : amount)
+        let resting = (amount == 0 || frame.isSilent) && burstAmount == 0
         if resting && isAtRest { return }
         isAtRest = resting
 
@@ -95,18 +99,56 @@ final class PulseTextView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
+        let em = Double(content.em)
         let moving = resting || reduceMotion ? 0 : amount
-        let lift = PulseMotion.maxLift * Double(content.em) * moving
-        let lifts = PulseMotion.lifts(count: pieces.count, bands: frame.bands)
-        for (piece, height) in zip(pieces, lifts) {
-            piece.transform = lift == 0 ? CATransform3DIdentity : CATransform3DMakeTranslation(0, lift * height, 0)
+        let bursting = resting || reduceMotion ? 0 : burstAmount
+        if moving == 0 && bursting == 0 {
+            pieces.forEach { $0.transform = CATransform3DIdentity }
+            stage.transform = CATransform3DIdentity
+            glow.transform = CATransform3DIdentity
+        } else {
+            // The everyday shimmer stays small so groove and bursts stand out
+            let lifts = PulseMotion.lifts(count: pieces.count, bands: frame.bands)
+            let groove = moving * frame.groove * (1 + 0.5 * frame.excitement)
+            for (i, piece) in pieces.enumerated() {
+                var x = 0.0, y = PulseMotion.maxLift * 0.5 * lifts[i] * moving, scale = 1.0, angle = 0.0
+                if groove > 0 {
+                    let pose = PulseMotion.groove(piece: i, of: pieces.count, beat: frame.beat, offbeat: frame.offbeat)
+                    x += pose.x * groove
+                    y += pose.y * groove
+                }
+                if let burst, bursting > 0 {
+                    let offset = Double((piece.position.x - stage.bounds.midX) / max(1, textWidth / 2))
+                    let pose = PulseMotion.burst(piece: i, offset: max(-1, min(1, offset)), seed: burst.seed, time: burst.time)
+                    x += pose.x * bursting
+                    y += pose.y * bursting
+                    // A long word growing and turning like a single character would sprawl
+                    let size = min(1, em / max(1, Double(piece.bounds.width)))
+                    scale += (pose.scale - 1) * bursting * size
+                    angle += pose.angle * bursting * size
+                }
+                // Nothing may leave the window, which would cut it off
+                let half = Double(piece.bounds.width / 2) * scale
+                let left = half - 12 - Double(piece.position.x), right = Double(stage.bounds.width) + 12 - half - Double(piece.position.x)
+                let shift = left < right ? max(left, min(right, x * em)) : 0
+                var transform = CATransform3DMakeTranslation(shift, y * em, 0)
+                if scale != 1 { transform = CATransform3DScale(transform, scale, scale, 1) }
+                if angle != 0 { transform = CATransform3DRotate(transform, angle, 0, 0, 1) }
+                piece.transform = transform
+            }
+            let scale = 1 + PulseMotion.maxScale * 0.5 * Double(frame.bass) * moving
+            var transform = CATransform3DMakeScale(scale, scale, 1)
+            if groove > 0 {
+                let tilt = PulseMotion.tilt(beat: frame.beat, halfWidth: Double(textWidth / 2) / em) * groove
+                transform = CATransform3DRotate(transform, tilt, 0, 0, 1)
+            }
+            stage.transform = transform
+            glow.transform = transform
         }
-        let scale = 1 + PulseMotion.maxScale * Double(frame.bass) * moving
-        let transform = moving == 0 ? CATransform3DIdentity : CATransform3DMakeScale(scale, scale, 1)
-        stage.transform = transform
-        glow.transform = transform
 
-        glow.opacity = resting ? 0 : Float(PulseMotion.maxGlow * Double(frame.energy) * amount)
+        // A burst lights the glow once and lets it die away
+        let flash = burst.map { exp(-4 * $0.time) * min(1, $0.time / 0.05) } ?? 0
+        glow.opacity = resting ? 0 : Float(min(0.6, PulseMotion.maxGlow * (Double(frame.glow) * amount + flash * burstAmount)))
         if glow.opacity > 0 {
             glowMask.frame = glow.bounds
             if let fill, glow.bounds.width > 0 {
@@ -199,10 +241,13 @@ final class PulseTextView: NSView {
     /// around, so a cut does not run through a stroke.
     private func cutColumns(context: CGContext, scale: CGFloat) -> [Int] {
         let width = context.width
-        guard let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return [0, width] }
-        let line = CTLineCreateWithAttributedString(content.text)
-        // An overlong line is truncated from the left edge instead of centred
+        guard let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        // An overlong line shows only the characters that fit, centred
+        let typesetter = CTTypesetterCreateWithAttributedString(content.text)
+        let shown = CTTypesetterSuggestLineBreak(typesetter, 0, Double(bounds.width - 4))
+        let line = CTTypesetterCreateLine(typesetter, CFRange(location: 0, length: shown))
         let textWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
+        self.textWidth = min(bounds.width, max(1, textWidth))
         let origin = max(2, (bounds.width - textWidth) / 2)
         let reach = max(1, Int(content.em * scale * 0.12))
 
@@ -211,16 +256,21 @@ final class PulseTextView: NSView {
             for row in 0..<context.height { sum += Int(data[row * context.bytesPerRow + column * 4 + 3]) }
             return sum
         }
-        var cuts = [0]
-        let starts = PulseMotion.pieceStarts(in: content.text.string).dropFirst()
+        // Leave the empty margins out, so the end pieces turn about their own middle
+        guard let first = (0..<width).first(where: { ink($0) > 0 }),
+              let last = (0..<width).last(where: { ink($0) > 0 }) else { return [] }
+        var cuts = [first]
+        let starts = PulseMotion.pieceStarts(in: content.text.string).dropFirst().filter { $0 < shown }
             .map { Int(((origin + CTLineGetOffsetForStringIndex(line, $0, nil)) * scale).rounded()) }.sorted()
         for start in starts {
-            let low = max(cuts.last! + reach, start - reach), high = min(width - reach, start + reach)
+            let low = max(cuts.last! + reach, start - reach), high = min(last - reach, start + reach)
             guard low <= high else { continue }
             let best = (low...high).min { (ink($0), abs($0 - start)) < (ink($1), abs($1 - start)) }!
+            // Better two characters moving together than one cut in half
+            guard ink(best) < Int(content.em * scale * 0.06 * 255) else { continue }
             cuts.append(best)
         }
-        cuts.append(width)
+        cuts.append(last + 1)
         return cuts
     }
 
@@ -247,5 +297,5 @@ final class PulseTextView: NSView {
     }
 
     /// Room the motion needs around the text, for the label's own mask.
-    static func maskMargin(em: CGFloat) -> CGFloat { (em * 0.35).rounded(.up) }
+    static func maskMargin(em: CGFloat) -> CGFloat { (em * 0.9).rounded(.up) }
 }
