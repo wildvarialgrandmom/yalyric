@@ -22,6 +22,8 @@ struct AudioPulseFrame: Equatable {
     var excitement: Double = 0
     /// The song is in a passage that stays explosive, not just one hit.
     var isExploding = false
+    /// Goes up by one when the whole band hits again inside that passage.
+    var accentCount = 0
     /// Goes up by one with every burst.
     var burstCount = 0
 

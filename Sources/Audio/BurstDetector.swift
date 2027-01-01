@@ -14,6 +14,13 @@ final class BurstDetector {
     /// ...for at least this long. Loud records are squeezed so flat that coming
     /// back from a break is the only jump they have.
     static let breakLength = 1.2
+    /// The whole band stopping short and hitting together: a dip this deep and
+    /// gone again within a quarter of a second. Drums alone leave dips too, so
+    /// it must also be half as deep again as the song's own of late.
+    static let stabDepth = 9.0         // dB
+    /// Where the song has hardly any dips, two of these a bar apart will do.
+    static let barStabDepth = 6.0
+    static let anyStab = 4.5
     /// A passage goes on while the spectrum keeps opening up like this.
     static let openEnough = 0.45
     static let passageFade = 1.0
@@ -40,6 +47,10 @@ final class BurstDetector {
     private var loud = -90.0
     private var openness = 0.0
     private var closedFor = 0.0
+    private var stabs: [(time: Double, depth: Double, isLoud: Bool)] = []
+
+    /// Counts the band's hits inside a passage, after the one that opened it.
+    private(set) var accents = 0
 
     /// Whether the song is still in the passage its last burst opened.
     private(set) var isExploding = false
@@ -63,6 +74,7 @@ final class BurstDetector {
         loud = -90
         openness = 0
         closedFor = 0
+        stabs = []
         isExploding = false
     }
 
@@ -142,7 +154,19 @@ final class BurstDetector {
             gaps.removeAll { elapsed - $0.end > 8 }
         }
 
+        let isNewStab = noteStab(level: level, usual: usual)
+        let sincePrevious = stabs.count > 1 ? elapsed - stabs[stabs.count - 2].time : .infinity
+        // Dips on every beat are just drums
+        if isExploding, isNewStab, sinceBurst > 0.5, sincePrevious > 1.2 {
+            accents += 1
+            openness = max(openness, 0.8)
+        }
+
         guard elapsed > Self.quietAfterReset, sinceBurst > Self.cooldown, !isExploding else { return false }
+        if stabOpensPassage(wider: wider) {
+            open(rise: level - usual)
+            return true
+        }
         // Cheapest first: this runs a hundred times a second
         guard wider >= 0.5 else { return false }
         let rise = level - usual
@@ -152,13 +176,45 @@ final class BurstDetector {
         let strongest = pastOnsets[Int(Double(pastOnsets.count - 1) * 0.95)]
         let hit = max(onset, onsets.suffix(recent).max() ?? 0)
         guard hit > max(0.02, strongest) else { return false }
+        open(rise: rise)
+        return true
+    }
+
+    private func open(rise: Double) {
         sinceBurst = 0
         sinceStop = .infinity
         lastRise = rise
         isExploding = true
         openness = 1
         closedFor = 0
-        return true
+    }
+
+    /// Remembers every dip that the music comes straight back from.
+    /// Dips that only a weaker hit follows count as the song's ordinary ones.
+    /// - Returns: whether the music is fully back from a new one
+    private func noteStab(level: Double, usual: Double) -> Bool {
+        let depth = level - (levels.suffix(Int(0.25 * stepRate)).min() ?? level)
+        guard depth >= Self.anyStab, level > usual - 8 else { return false }
+        let isLoud = level > usual - 1.5
+        if let last = stabs.last, elapsed - last.time < 0.4 {
+            let turnsLoud = isLoud && !last.isLoud
+            stabs[stabs.count - 1] = (turnsLoud ? elapsed : last.time, max(last.depth, depth), last.isLoud || isLoud)
+            return turnsLoud
+        }
+        stabs.append((elapsed, depth, isLoud))
+        stabs.removeAll { elapsed - $0.time > 6 }
+        return isLoud
+    }
+
+    private func stabOpensPassage(wider: Double) -> Bool {
+        // The spectrum takes a moment to show that it is the whole band
+        guard let stab = stabs.last, stab.isLoud, elapsed - stab.time < 0.2, elapsed > Self.quietAfterReset * 3.5 else { return false }
+        let earlier = stabs.dropLast()
+        let depths = earlier.map(\.depth).sorted()
+        let ordinary = depths.count >= 4 ? depths[Int(Double(depths.count) * 0.9)] : Self.anyStab
+        if wider >= 0.45, stab.depth >= max(Self.stabDepth, ordinary * 1.5) { return true }
+        guard let bar = earlier.last, earlier.filter({ stab.time - $0.time < 5 }).count == 1 else { return false }
+        return wider >= 0.35 && stab.depth >= Self.barStabDepth && (0.9...2.2).contains(stab.time - bar.time)
     }
 
     /// Everything was quiet for a while and the whole band is back at once.

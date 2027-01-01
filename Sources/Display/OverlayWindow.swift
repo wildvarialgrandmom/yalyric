@@ -60,6 +60,7 @@ class OverlayWindow: NSWindow {
     /// Titles and messages share the current line but never move.
     private var showsLyric = false
     private var seenBursts = 0
+    private var seenAccents = 0
     private var burst: PulseMotion.Burst?
     private var sinceBurst: TimeInterval = .infinity
     /// Inside a burst passage, a line that just arrived waits for the next beat.
@@ -798,7 +799,9 @@ class OverlayWindow: NSWindow {
         } else if arrived {
             waiting = (0, frame.beat.rounded(.down))
         }
-        var isDue = false
+        var isDue = frame.accentCount > seenAccents && frame.isExploding && sinceBurst >= PulseMotion.smallestGap
+        seenAccents = frame.accentCount
+        if isDue { waiting = nil }
         if let held = waiting {
             waiting!.since += dt
             // On the next beat, or soon if there is none to wait for
@@ -808,7 +811,7 @@ class OverlayWindow: NSWindow {
         }
         guard isNew || isDue, ThemeManager.shared.theme.audioBurstEnabled, strength > 0,
               showsLyric, !isInterlude, isVisible, alphaValue > 0.5 else { return }
-        let next = isNew ? PulseMotion.Burst(seed: frame.burstCount) : .small(seed: Int(truncatingIfNeeded: lineSeed))
+        let next = isNew ? PulseMotion.Burst(seed: frame.burstCount) : .small(seed: Int(truncatingIfNeeded: lineSeed) &+ frame.accentCount)
         burst = next
         sinceBurst = 0
         guard !reduceMotion else { return }

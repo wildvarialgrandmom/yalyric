@@ -104,6 +104,7 @@ final class AudioPulseEngine {
         next.beatsPerSecond = groove.period.map { 1 / $0 } ?? 0
         next.offbeat = groove.offbeat
         next.isExploding = bursts.isExploding
+        next.accentCount = bursts.accents
         next.excitement = bursts.isExploding ? 1 : sinceBurst > Self.burstAfterglow + 1 ? 0
             : min(1, max(0, Self.burstAfterglow + 1 - sinceBurst))
         next.burstCount = burstCount

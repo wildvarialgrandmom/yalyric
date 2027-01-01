@@ -276,6 +276,33 @@ final class GrooveTests: XCTestCase {
         XCTAssertLessThan(heard.exploding, 6)
     }
 
+    /// A steady loud wall, then the whole band stops short and hits on each bar.
+    func testBurstWhenTheBandStopsAndHits() {
+        func run(deep: [Double]) -> (bursts: [Double], accents: Int) {
+            let detector = BurstDetector(stepRate: 100)
+            var bursts: [Double] = []
+            for i in 0..<3000 {
+                let t = Double(i) / 100
+                var level = -24 + 0.8 * sin(t * 18), wider = 0.25
+                for (n, depth) in deep.enumerated() {
+                    let hit = 15 + 1.4 * Double(n)
+                    if t >= hit - 0.15, t < hit { level = -24 - depth }
+                    if t >= hit, t < hit + 0.9 { level = -23; wider = 0.6 }
+                }
+                if detector.step(level: level, instant: level, onset: 0.25, wider: wider) { bursts.append(t) }
+            }
+            return (bursts, detector.accents)
+        }
+        XCTAssertEqual(run(deep: []).bursts.count, 0)
+        XCTAssertEqual(run(deep: [5]).bursts.count, 0)
+        let once = run(deep: [11])
+        XCTAssertEqual(once.bursts.first ?? 0, 15, accuracy: 0.05)
+        let growing = run(deep: [4, 6, 12, 6])
+        XCTAssertEqual(growing.bursts.count, 1)
+        XCTAssertEqual(growing.bursts.first ?? 0, 16.4, accuracy: 0.05)
+        XCTAssertEqual(growing.accents, 2)
+    }
+
     func testAPassageNeverLastsForever() {
         let detector = BurstDetector(stepRate: 100)
         var bursts = 0, exploding = 0
