@@ -46,27 +46,27 @@ final class KugouProviderTests: XCTestCase {
 
     // MARK: - Candidate selection
 
-    /// Kugou reports `Duration` in SECONDS, while SearchMatchScore expects milliseconds.
+    /// Kugou reports `duration` in SECONDS, while SearchMatchScore expects milliseconds.
     /// Both candidates share a name and artist, so only correct unit conversion can pick
     /// the right one — and the decoy is deliberately listed first.
     func testPicksCandidateByDurationUsingSecondsUnit() {
         let songs: [[String: Any]] = [
-            ["SongName": "执迷不悔", "SingerName": "王菲", "Duration": 999, "FileHash": "DECOYHASH"],
-            ["SongName": "执迷不悔", "SingerName": "王菲", "Duration": 273, "FileHash": "RIGHTHASH"],
+            ["songname": "执迷不悔", "singername": "王菲", "duration": 999, "hash": "DECOYHASH"],
+            ["songname": "执迷不悔", "singername": "王菲", "duration": 273, "hash": "RIGHTHASH"],
         ]
         XCTAssertEqual(KugouProvider.bestHash(from: songs, track: track("執迷不悔", "Faye Wong", 273.8)), "RIGHTHASH")
     }
 
     func testRejectsCandidatesThatDoNotMatchTheTrack() {
         let songs: [[String: Any]] = [
-            ["SongName": "演员", "SingerName": "薛之谦", "Duration": 261, "FileHash": "WRONGHASH"],
+            ["songname": "演员", "singername": "薛之谦", "duration": 261, "hash": "WRONGHASH"],
         ]
         XCTAssertNil(KugouProvider.bestHash(from: songs, track: track("執迷不悔", "Faye Wong", 273.8)))
     }
 
     func testIgnoresCandidatesMissingAHash() {
         let songs: [[String: Any]] = [
-            ["SongName": "执迷不悔", "SingerName": "王菲", "Duration": 273],
+            ["songname": "执迷不悔", "singername": "王菲", "duration": 273],
         ]
         XCTAssertNil(KugouProvider.bestHash(from: songs, track: track("執迷不悔", "Faye Wong", 273.8)))
     }

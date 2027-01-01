@@ -25,9 +25,11 @@ public struct NetEaseProvider: LyricsProvider {
     }
 
     private func searchSong(track: TrackInfo, query: String) async throws -> Int? {
-        guard let url = URL(string: "https://music.163.com/api/search/get") else { return nil }
+        // Not `/api/search/get`: that endpoint now answers every query with HTTP 200 and
+        // unrelated songs, which looks exactly like a genuine miss.
+        guard let url = URL(string: "https://music.163.com/api/cloudsearch/pc") else { return nil }
 
-        let bodyString = "s=\(query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query)&type=1&limit=5&offset=0"
+        let bodyString = "s=\(Self.formEncode(query))&type=1&limit=10&offset=0"
 
         var request = providerRequest(url: url, userAgent: "Mozilla/5.0")
         request.httpMethod = "POST"
@@ -43,18 +45,30 @@ public struct NetEaseProvider: LyricsProvider {
               let result = json["result"] as? [String: Any],
               let songs = result["songs"] as? [[String: Any]] else { return nil }
 
-        // Score each result using shared validation
+        return Self.bestSongID(from: songs, track: track)
+    }
+
+    /// Encodes a form value. `.urlQueryAllowed` leaves `&` and `+` alone, which would
+    /// cut a title like "Me & You" short at the ampersand.
+    static func formEncode(_ value: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    /// Picks the best-scoring search result. `cloudsearch` names its fields `ar` (artists)
+    /// and `dt` (duration, milliseconds).
+    static func bestSongID(from songs: [[String: Any]], track: TrackInfo) -> Int? {
         let scored: [(id: Int, score: Int, durationDiff: Double)] = songs.compactMap { song in
             guard let id = song["id"] as? Int,
-                  let duration = song["duration"] as? Double else { return nil }
+                  let duration = (song["dt"] as? NSNumber)?.doubleValue else { return nil }
 
-            // NetEase has artists as an array of {name: ...}
-            let artistName = (song["artists"] as? [[String: Any]])?
+            let artistName = (song["ar"] as? [[String: Any]])?
                 .compactMap { $0["name"] as? String }
                 .joined(separator: " ")
 
             let score = SearchMatchScore.score(
-                provider: source.rawValue,
+                provider: LyricsSource.netease.rawValue,
                 resultName: song["name"] as? String,
                 resultArtist: artistName,
                 resultDurationMs: duration,

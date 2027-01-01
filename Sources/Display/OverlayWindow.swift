@@ -832,6 +832,7 @@ class OverlayWindow: NSWindow {
         case .musixmatch: provider = "Musixmatch"
         case .netease: provider = "NetEase"
         case .kugou: provider = "Kugou"
+        case .qqmusic: provider = "QQ Music"
         case .plain: provider = ""
         case nil: provider = ""
         }

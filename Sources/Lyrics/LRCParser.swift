@@ -25,6 +25,7 @@ public enum LyricsSource: String, Codable {
     case musixmatch
     case netease
     case kugou
+    case qqmusic
     case plain  // unsynced plain text
 }
 

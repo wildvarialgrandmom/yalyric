@@ -19,7 +19,7 @@ A native macOS app that syncs lyrics from Spotify and Apple Music to your deskto
 ## Features
 
 - **Three display modes** — floating overlay, desktop widget, and menu bar, all independently togglable
-- **Four lyrics sources** — LRCLIB, Spotify Internal, Musixmatch, NetEase Cloud Music, queried in parallel
+- **Six lyrics sources** — LRCLIB, Spotify Internal, Musixmatch, NetEase Cloud Music, Kugou, QQ Music, queried in parallel
 - **Karaoke fill effect** — gradient sweep across the current line in sync with the music
 - **Six theme presets** — Classic, Neon, Minimal, Karaoke, Spotify, Terminal, plus full customization
 - **Five transition styles** — slide up, crossfade, scale fade, push, or none
@@ -83,7 +83,7 @@ Or build the .app bundle:
 
 ## Lyrics Sources
 
-All four providers are queried in parallel. The best result wins based on scoring (synced > unsynced, language match, line count):
+All six providers are queried in parallel. The best result wins based on scoring (synced > unsynced, language match, line count):
 
 | Source | Auth | Best For |
 |---|---|---|
@@ -91,6 +91,8 @@ All four providers are queried in parallel. The best result wins based on scorin
 | Spotify Internal | SP_DC cookie | Exact match with Spotify's own lyrics. Spotify tracks only. |
 | Musixmatch | Auto-token | Large synced subtitle database. |
 | NetEase Cloud Music | None | CJK (Chinese/Japanese/Korean) music. |
+| Kugou | None | CJK music. |
+| QQ Music | None | CJK music. |
 
 Provider order is configurable via drag-to-reorder in Settings.
 

@@ -27,6 +27,11 @@ final class ProviderRegistryTests: XCTestCase {
         XCTAssertEqual(merged, ["lrclib", "kugou"])
     }
 
+    func testQQMusicIsRegisteredEverywhere() {
+        XCTAssertTrue(AppConfig.Sources.knownProviders.contains("qqmusic"))
+        XCTAssertNotNil(ProviderInfo.all["qqmusic"], "must be listed in Settings")
+    }
+
     func testKugouIsRegisteredEverywhere() {
         XCTAssertTrue(AppConfig.Sources.knownProviders.contains("kugou"))
         XCTAssertTrue(AppConfig.Sources.providerOrder.defaultValue.contains("kugou"))

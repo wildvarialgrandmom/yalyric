@@ -50,7 +50,10 @@ func providerRequest(url: URL, userAgent: String = "yalyric/1.0") -> URLRequest 
 /// Shared scoring for search results across all providers.
 /// Returns a score (0-8). Results with score < 3 should be rejected.
 struct SearchMatchScore {
-    static let minimumScore = 3  // at least name OR artist must match
+    static let minimumScore = 3
+
+    /// How close durations must be when only the name or only the artist matches.
+    static let romanizedMatchToleranceSeconds = 2.0
 
     static func rejectionMessage(
         provider: String, resultName: String?, resultArtist: String?,
@@ -67,6 +70,10 @@ struct SearchMatchScore {
     ///
     /// Duration alone deliberately cannot reach `minimumScore`: a wrong song frequently
     /// lands inside the tolerance window, so a duration hit must be corroborated.
+    ///
+    /// Name and artist normally both have to match. One alone picks another song by the
+    /// same artist, or another artist's song with the same title, whenever a provider
+    /// lacks the real track. See `isRomanizedMatch` for the exception.
     static func score(
         provider: String,
         resultName: String?,
@@ -74,8 +81,8 @@ struct SearchMatchScore {
         resultDurationMs: Double?,
         track: TrackInfo
     ) -> Int {
-        let trackNameKey = TitleNormalizer.matchKey(track.name)
-        let artistKey = TitleNormalizer.matchKey(track.artist)
+        let trackNameKey = comparisonKey(track.name)
+        let artistKey = comparisonKey(track.artist)
         var score = 0
 
         let nameMatch = matches(resultName, trackNameKey)
@@ -92,6 +99,13 @@ struct SearchMatchScore {
             }
         }
 
+        if nameMatch != artistMatch {
+            let plausible = nameMatch
+                ? isRomanizedMatch(track: track.artist, result: resultArtist, durationDiff: durationDiff)
+                : isRomanizedMatch(track: track.name, result: resultName, durationDiff: durationDiff)
+            if !plausible { score = min(score, minimumScore - 1) }
+        }
+
         if score < minimumScore {
             YalyricLog.info(rejectionMessage(
                 provider: provider, resultName: resultName, resultArtist: resultArtist,
@@ -99,6 +113,25 @@ struct SearchMatchScore {
         }
 
         return score
+    }
+
+    /// Whether a field may have failed to match only because Spotify romanises it
+    /// ("Faye Wong") where the provider uses the native script ("王菲"). Two names in the
+    /// same script that differ are simply different. A near-exact duration is required.
+    private static func isRomanizedMatch(track: String, result: String?, durationDiff: Double) -> Bool {
+        guard let result, durationDiff >= 0, durationDiff <= romanizedMatchToleranceSeconds else { return false }
+        return isLatin(track) && !isLatin(result)
+    }
+
+    private static func isLatin(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy { !$0.properties.isAlphabetic || $0.value < 0x250 }
+    }
+
+    /// Key for comparison. Native-script names drop spaces, since Spotify writes
+    /// "藤井 風" where others write "藤井風".
+    private static func comparisonKey(_ text: String) -> String {
+        let key = TitleNormalizer.matchKey(text)
+        return isLatin(key) ? key : key.filter { !$0.isWhitespace }
     }
 
     /// Containment on normalized keys. Empty keys never match — otherwise a provider
@@ -111,7 +144,7 @@ struct SearchMatchScore {
     /// song called "Strangers" match a Cantonese track.
     private static func matches(_ candidate: String?, _ trackKey: String) -> Bool {
         guard let candidate, !trackKey.isEmpty else { return false }
-        let candidateKey = TitleNormalizer.matchKey(candidate)
+        let candidateKey = comparisonKey(candidate)
         guard !candidateKey.isEmpty else { return false }
         if candidateKey.contains(trackKey) { return true }
         if trackKey.contains(candidateKey) { return trackKey.hasPrefix(candidateKey) }

@@ -29,8 +29,8 @@ public struct KugouProvider: LyricsProvider {
     /// Title+artist first, then the bare title — Kugou indexes Chinese artist names, so a
     /// romanised Spotify artist ("Faye Wong") can hurt more than it helps.
     ///
-    /// Deliberately capped at two queries: `songsearch.kugou.com` throttles bursts and
-    /// then answers every request with `total: 0`, which is indistinguishable from a miss.
+    /// Deliberately capped at two queries: Kugou has throttled bursts by answering every
+    /// request with `total: 0`, which is indistinguishable from a miss.
     /// The normalized title is used because Kugou indexes bare titles.
     private func queries(for track: TrackInfo) -> [String] {
         let title = track.searchTitles.last ?? track.name
@@ -41,8 +41,12 @@ public struct KugouProvider: LyricsProvider {
     // MARK: - Step 1: song search → FileHash
 
     private func searchHash(query: String, track: TrackInfo) async throws -> String? {
-        var components = URLComponents(string: "https://songsearch.kugou.com/song_search_v2")!
+        // Not `songsearch.kugou.com`, which now answers `total: 0` for every keyword. The
+        // better-known `mobilecdn.kugou.com` serves the same API but has no valid HTTPS
+        // certificate, so App Transport Security would block it.
+        var components = URLComponents(string: "https://mobiles.kugou.com/api/v3/search/song")!
         components.queryItems = [
+            URLQueryItem(name: "format", value: "json"),
             URLQueryItem(name: "keyword", value: query),
             URLQueryItem(name: "page", value: "1"),
             URLQueryItem(name: "pagesize", value: "10"),
@@ -56,22 +60,22 @@ public struct KugouProvider: LyricsProvider {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let lists = (json["data"] as? [String: Any])?["lists"] as? [[String: Any]] else { return nil }
+              let lists = (json["data"] as? [String: Any])?["info"] as? [[String: Any]] else { return nil }
 
         return Self.bestHash(from: lists, track: track)
     }
 
     /// Picks the best-scoring search result.
     ///
-    /// Kugou reports `Duration` in **seconds**; `SearchMatchScore` expects milliseconds.
+    /// Kugou reports `duration` in **seconds**; `SearchMatchScore` expects milliseconds.
     static func bestHash(from songs: [[String: Any]], track: TrackInfo) -> String? {
         let scored = songs.compactMap { song -> (hash: String, score: Int, diff: Double)? in
-            guard let hash = song["FileHash"] as? String, !hash.isEmpty else { return nil }
-            let seconds = (song["Duration"] as? NSNumber)?.doubleValue
+            guard let hash = song["hash"] as? String, !hash.isEmpty else { return nil }
+            let seconds = (song["duration"] as? NSNumber)?.doubleValue
             let score = SearchMatchScore.score(
                 provider: "kugou",
-                resultName: stripHighlight(song["SongName"] as? String),
-                resultArtist: stripHighlight(song["SingerName"] as? String),
+                resultName: stripHighlight(song["songname"] as? String),
+                resultArtist: stripHighlight(song["singername"] as? String),
                 resultDurationMs: seconds.map { $0 * 1000 },
                 track: track
             )

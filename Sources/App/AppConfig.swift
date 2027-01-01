@@ -111,7 +111,7 @@ enum AppConfig {
 
     enum Sources {
         /// Every provider id the app knows how to build. Order here is the default order.
-        static let knownProviders = ["lrclib", "netease", "kugou", "musixmatch", "spotify"]
+        static let knownProviders = ["lrclib", "netease", "kugou", "qqmusic", "musixmatch", "spotify"]
         static let providerOrder = Key<[String]>("providerOrder", default: knownProviders)
         static let spDCCookie = Key<String>("spDCCookie", default: "")
         static let durationTolerance = Key<Double>("durationTolerance", default: 30.0)

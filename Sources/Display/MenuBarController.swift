@@ -179,6 +179,7 @@ class MenuBarController: NSObject, NSPopoverDelegate {
             case .musixmatch: providerName = "Musixmatch"
             case .netease: providerName = "NetEase"
             case .kugou: providerName = "Kugou"
+            case .qqmusic: providerName = "QQ Music"
             case .plain: providerName = "plain"
             }
             let syncLabel = lyricsSynced ? "synced" : "plain text"

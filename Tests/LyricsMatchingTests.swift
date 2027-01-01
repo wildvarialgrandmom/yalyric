@@ -110,6 +110,34 @@ final class LyricsMatchingTests: XCTestCase {
         XCTAssertLessThan(score, SearchMatchScore.minimumScore)
     }
 
+    private func accepts(_ name: String, _ artist: String, _ seconds: Double, for track: TrackInfo) -> Bool {
+        SearchMatchScore.score(provider: "test", resultName: name, resultArtist: artist,
+                               resultDurationMs: seconds * 1000, track: track) >= SearchMatchScore.minimumScore
+    }
+
+    /// QQ Music has no lyrics for 非行少女, and the band's 内緒 was 29s away: inside the
+    /// tolerance, so the overlay would have shown a different song's lyrics.
+    func testRejectsAnotherSongByTheSameArtist() {
+        XCTAssertFalse(accepts("内緒", "UNFAIR RULE", 226, for: track("非行少女", "UNFAIR RULE", 197.1)))
+    }
+
+    /// くだらない is a common title; neither of these is the track being played.
+    func testRejectsSameTitleByAnotherArtist() {
+        let playing = track("くだらない", "明くる夜の羊", 188.6)
+        XCTAssertFalse(accepts("くだらない", "羊文学", 215.5, for: playing))
+        XCTAssertFalse(accepts("くだらない", "Kawase Rena", 189, for: playing))
+    }
+
+    func testRomanizedFieldNeedsNearExactDuration() {
+        let playing = track("執迷不悔", "Faye Wong", 273.8)
+        XCTAssertTrue(accepts("执迷不悔", "王菲", 273, for: playing))
+        XCTAssertFalse(accepts("执迷不悔", "王菲", 260, for: playing))
+    }
+
+    func testIgnoresSpacesInNativeScriptNames() {
+        XCTAssertTrue(accepts("きらり", "藤井风", 231, for: track("きらり", "藤井 風", 231)))
+    }
+
     func testPlainAsciiMatchStillScores() {
         let score = SearchMatchScore.score(
             provider: "lrclib",

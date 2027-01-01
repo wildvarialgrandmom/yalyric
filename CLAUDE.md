@@ -104,9 +104,9 @@ OverlayWindow / DesktopWidget / MenuBarController
 
 - **SpotifyBridge**: Filters non-music content (`spotify:track:` prefix). Duration in ms. **AppleMusicBridge**: Uses `database ID`. Duration in seconds.
 
-- **LyricsManager**: Queries all 5 providers concurrently via `withTaskGroup`. Scoring: synced(+3), langMatch(+1), lines>5(+1). Early return on perfect score. Two-tier cache: LRU memory (50) + disk JSON (200).
+- **LyricsManager**: Queries all 6 providers concurrently via `withTaskGroup`. Scoring: synced(+3), langMatch(+1), lines>5(+1). Early return on perfect score. Two-tier cache: LRU memory (50) + disk JSON (200).
 
-- **SearchMatchScore** (in `LyricsProvider.swift`): Shared validation for search-based providers. Scores name(+3), artist(+3), duration(+2). Minimum score 3 required. All providers must use this for result validation.
+- **SearchMatchScore** (in `LyricsProvider.swift`): Shared validation for search-based providers. Scores name(+3), artist(+3), duration(+2). Minimum score 3 required. Name and artist must both match, unless one is romanised on Spotify's side and the duration is within 2s. All providers must use this for result validation.
 
 - **ThemeManager**: Singleton with `@Published var theme`. Changes debounced 0.3s before UserDefaults save. Display modes subscribe via Combine. 6 presets. Karaoke fill settings preserved across preset switches.
 
@@ -132,7 +132,9 @@ OverlayWindow / DesktopWidget / MenuBarController
 
 - **Kugou throttles per keyword**: repeated searches for the same keyword start returning `total: 0`. Queries are capped at two per track for this reason. Kugou is a supplementary CJK source, not a primary one.
 
-- **Provider units differ**: Spotify duration is ms, Apple Music and Kugou are seconds, LRCLIB is seconds, NetEase is ms. `SearchMatchScore` expects **milliseconds**.
+- **Search endpoints fail silently**: NetEase `/api/search/get` returns unrelated songs, `songsearch.kugou.com` returns `total: 0` and QQ's `musicu.fcg` desktop search returns code 2001 with no songs, all over HTTP 200. Use `cloudsearch/pc`, `mobiles.kugou.com` and `shc.y.qq.com` instead. When every track misses on one source, try a famous song against its endpoint before suspecting the matcher.
+
+- **Provider units differ**: Spotify duration is ms, Apple Music, Kugou and QQ Music are seconds, LRCLIB is seconds, NetEase is ms. `SearchMatchScore` expects **milliseconds**.
 
 - **Traditional vs Simplified Han**: Spotify reports 執迷不悔, NetEase/Kugou report 执迷不悔. `TitleNormalizer.matchKey` applies the `Hant-Hans` transform — without it identical tracks score zero on name.
 

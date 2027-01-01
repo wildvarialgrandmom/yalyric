@@ -12,7 +12,8 @@ public class LyricsManager: ObservableObject {
         "spotify": SpotifyInternalProvider(),
         "musixmatch": MusixmatchProvider(),
         "netease": NetEaseProvider(),
-        "kugou": KugouProvider()
+        "kugou": KugouProvider(),
+        "qqmusic": QQMusicProvider()
     ]
 
     private var orderedProviders: [LyricsProvider] {

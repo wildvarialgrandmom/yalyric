@@ -471,6 +471,7 @@ struct ProviderInfo {
         "musixmatch": ProviderInfo(id: "musixmatch", name: "Musixmatch", detail: "Token often refused"),
         "netease": ProviderInfo(id: "netease", name: "NetEase Cloud Music", detail: "Good for CJK"),
         "kugou": ProviderInfo(id: "kugou", name: "Kugou", detail: "Good for CJK, no auth"),
+        "qqmusic": ProviderInfo(id: "qqmusic", name: "QQ Music", detail: "Good for CJK, no auth"),
     ]
 }
 
