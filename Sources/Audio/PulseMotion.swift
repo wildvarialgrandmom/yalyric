@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// Maps an `AudioPulseFrame` onto a line of text. Pure, so it can be tested.
 enum PulseMotion {
@@ -30,30 +31,141 @@ enum PulseMotion {
         return lifts
     }
 
-    /// Where the text may be cut, as UTF-16 offsets of each piece's start: one
-    /// piece per Han, kana or hangul character and per emoji, one per word
-    /// otherwise. Spaces and punctuation stay with the piece before them.
-    static func pieceStarts(in text: String) -> [Int] {
-        var starts: [Int] = []
-        var inWord = false
-        var offset = 0
-        for character in text {
+    /// Where the text may be cut, as UTF-16 offsets of each word's start. Words
+    /// are split at spaces, and in Chinese and Japanese where the language
+    /// splits them. Punctuation stays with the word before it.
+    static func wordStarts(in text: String) -> [Int] {
+        guard !text.isEmpty else { return [] }
+        func standsAlone(_ character: Character) -> Bool {
             let scalar = character.unicodeScalars.first!
-            if LineFillPacing.isIdeographOrKana(scalar) || scalar.properties.isEmojiPresentation {
-                starts.append(offset)
-                inWord = false
-            } else if character.isLetter || character.isNumber {
-                if !inWord { starts.append(offset) }
-                inWord = true
-            } else if character != "'" && character != "’" && character != "-" {
-                inWord = false
+            return LineFillPacing.isIdeographOrKana(scalar) || scalar.properties.isEmojiPresentation
+        }
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = text
+        var found = tokenizer.tokens(for: text.startIndex..<text.endIndex).map(\.lowerBound)
+        // Emoji are not words to the tokenizer
+        found += text.indices.filter { text[$0].unicodeScalars.first!.properties.isEmojiPresentation }
+        var starts: [Int] = []
+        for token in Set(found).sorted() {
+            // An opening bracket or quote belongs to the word it opens
+            var index = token
+            while index > text.startIndex {
+                let before = text[text.index(before: index)]
+                guard !before.isWhitespace, !before.isLetter, !before.isNumber, !standsAlone(before) else { break }
+                index = text.index(before: index)
             }
-            offset += character.utf16.count
+            if index > text.startIndex, !text[text.index(before: index)].isWhitespace { index = token }
+            if index > text.startIndex {
+                // "well-known" and "don't" are one word; 夜空 and に are two without a space
+                let before = text[text.index(before: index)]
+                guard before.isWhitespace || standsAlone(before) || standsAlone(text[index])
+                        || "、。，！？・…「」『』（）".contains(before) else { continue }
+            }
+            starts.append(index.utf16Offset(in: text))
         }
-        if !text.isEmpty {
-            if starts.isEmpty { starts = [0] } else { starts[0] = 0 }
-        }
+        if starts.isEmpty { return [0] }
+        starts[0] = 0
         return starts
+    }
+}
+
+// MARK: - Every word its own way of moving
+
+extension PulseMotion {
+    /// How one word differs from the others. All are drawn from bell curves, so
+    /// most words move much alike and a few stand out.
+    struct Manner: Equatable {
+        var angle = 0.0   // radians from straight up
+        var rate = 1.0    // of the tremble only: the beat is shared
+        var size = 1.0
+        var phase = 0.0   // beats
+    }
+
+    static let angleSpread = 18.0 * .pi / 180
+    static let rateSpread = 0.08
+    static let sizeSpread = 0.12
+    static let phaseSpread = 0.08
+
+    /// The same song and line always give the same words the same manners.
+    static func seed(track: String, line: Int) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in track.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+        return mixed(hash ^ UInt64(bitPattern: Int64(line)))
+    }
+
+    static func manners(count: Int, seed: UInt64) -> [Manner] {
+        (0..<count).map { word in
+            var state = mixed(seed &+ UInt64(word) &* 0x9e37_79b9_7f4a_7c15)
+            func uniform() -> Double {
+                state = mixed(state &+ 0x9e37_79b9_7f4a_7c15)
+                return (Double(state >> 11) + 0.5) / Double(1 << 53)
+            }
+            /// A normal draw, taken again if it lands beyond two deviations.
+            func normal() -> Double {
+                while true {
+                    let value = (-2 * log(uniform())).squareRoot() * cos(2 * .pi * uniform())
+                    if abs(value) <= 2 { return value }
+                }
+            }
+            return Manner(angle: angleSpread * normal(), rate: 1 + rateSpread * normal(),
+                          size: 1 + sizeSpread * normal(), phase: phaseSpread * normal())
+        }
+    }
+
+    private static func mixed(_ value: UInt64) -> UInt64 {
+        var hash = (value ^ (value >> 30)) &* 0xbf58_476d_1ce4_e5b9
+        hash = (hash ^ (hash >> 27)) &* 0x94d0_49bb_1331_11eb
+        return hash ^ (hash >> 31)
+    }
+
+    static let tremble = 0.035          // em
+    static let tremblesPerBeat = 2.0
+    /// Pace of the tremble while no beat is known, in beats per second.
+    static let idlePace = 2.0
+
+    /// A small quiver on top, at each word's own pace. `clock` counts the
+    /// trembles of an average word; it never jumps when the tempo changes.
+    static func tremble(_ manner: Manner, clock: Double) -> Pose {
+        let along = tremble * manner.size * sin(2 * .pi * (clock * manner.rate + manner.phase * 4))
+        return Pose(x: along * sin(manner.angle), y: along * cos(manner.angle))
+    }
+
+    /// Moves words apart just enough that none touch, working outwards from the
+    /// middle, and keeps the line between `low` and `high`.
+    /// - Parameters:
+    ///   - rest: each word's centre at rest, left to right
+    ///   - halves: half of each word's width at rest
+    ///   - shifts: where each word wants to go
+    ///   - growth: how much wider each half wants to get
+    /// - Returns: the shifts to use, and how much of the growth there is room for
+    static func keepApart(rest: [Double], halves: [Double], shifts: [Double], growth: [Double],
+                          low: Double, high: Double) -> (shifts: [Double], growth: Double) {
+        guard !rest.isEmpty else { return ([], 0) }
+        // Words that already touch at rest may keep touching
+        let apart = zip(rest, rest.dropFirst()).enumerated().map { i, pair in
+            min(halves[i] + halves[i + 1], pair.1 - pair.0)
+        }
+        let low = min(low, rest.first! - halves.first!), high = max(high, rest.last! + halves.last!)
+        let used = halves.first! + halves.last! + apart.reduce(0, +)
+        let wanted = 2 * growth.reduce(0, +)
+        let share = wanted > 0 ? min(1, max(0, high - low - used) / wanted) : 1
+        let distances = apart.indices.map { apart[$0] + share * (growth[$0] + growth[$0 + 1]) }
+
+        var centres = zip(rest, shifts).map { $0 + $1 }
+        let middle = centres.count / 2
+        for i in stride(from: middle + 1, to: centres.count, by: 1) { centres[i] = max(centres[i], centres[i - 1] + distances[i - 1]) }
+        for i in stride(from: middle - 1, through: 0, by: -1) { centres[i] = min(centres[i], centres[i + 1] - distances[i]) }
+        var limit = high - halves.last! - share * growth.last!
+        for i in centres.indices.reversed() {
+            centres[i] = min(centres[i], limit)
+            if i > 0 { limit = centres[i] - distances[i - 1] }
+        }
+        limit = low + halves.first! + share * growth.first!
+        for i in centres.indices {
+            centres[i] = max(centres[i], limit)
+            if i < distances.count { limit = centres[i] + distances[i] }
+        }
+        return (zip(centres, rest).map { $0 - $1 }, share)
     }
 }
 
@@ -68,25 +180,26 @@ extension PulseMotion {
         var angle = 0.0  // radians
     }
 
-    static let sway = 0.12        // em
+    static let sway = 0.10        // em
     static let tilt = 1.2         // degrees
     static let hop = 0.14         // em
-    /// How far the wave trails from the first piece to the last, in beats.
+    /// How far the wave trails from the first word to the last, in beats.
     static let waveDelay = 0.35
 
-    /// Side to side once every two beats, each piece a little after the one
-    /// before it. When the accents fall between beats, odd and even pieces take
-    /// turns hopping on them, like skanking.
-    static func groove(piece: Int, of count: Int, beat: Double, offbeat: Double) -> Pose {
+    /// Each word swings along its own direction, once every two beats, a little
+    /// after the word before it. When the accents fall between beats, odd and
+    /// even words take turns hopping on them, like skanking. Locked to the beat:
+    /// however long the song, words never drift out of time.
+    static func groove(piece: Int, of count: Int, beat: Double, offbeat: Double, manner: Manner = Manner()) -> Pose {
         let along = count > 1 ? Double(piece) / Double(count - 1) : 0
-        let x = sway * cos(.pi * (beat - waveDelay * along))
+        var reach = sway * cos(.pi * (beat - waveDelay * along - manner.phase))
         let nearest = (beat - 0.5).rounded()          // the off-beat closest to now
         let away = beat - 0.5 - nearest
-        var y = 0.0
         if abs(away) < 0.25, (Int(nearest) + piece) % 2 == 0 {
-            y = hop * offbeat * pow(cos(2 * .pi * away), 2)
+            reach += hop * offbeat * pow(cos(2 * .pi * away), 2)
         }
-        return Pose(x: x, y: y)
+        reach *= manner.size
+        return Pose(x: reach * sin(manner.angle), y: reach * cos(manner.angle))
     }
 
     /// The whole line's tilt in radians, limited so a long line's ends do not
@@ -108,13 +221,27 @@ extension PulseMotion {
         return attack * settle * exp(-7 * max(0, time - 0.03)) * cos(2 * .pi * 1.6 * max(0, time - 0.03))
     }
 
+    /// A burst on screen. Inside a burst passage each new line gets a smaller one.
+    struct Burst: Equatable {
+        var time: TimeInterval = 0
+        var seed: Int
+        var size = 1.0
+        var flashes = true
+
+        static func small(seed: Int) -> Burst { Burst(seed: seed, size: 0.5, flashes: false) }
+    }
+    static let smallestGap: TimeInterval = 1
+
     /// `offset` is the piece's distance from the line's centre, -1...1.
-    static func burst(piece: Int, offset: Double, seed: Int, time: TimeInterval) -> Pose {
+    static func burst(piece: Int, offset: Double, seed: Int, time: TimeInterval, manner: Manner = Manner()) -> Pose {
         let envelope = burstEnvelope(time)
         guard envelope != 0 else { return Pose() }
         let away = offset == 0 ? 0 : (offset > 0 ? 1.0 : -1.0) * (0.35 + 0.65 * abs(offset))
-        return Pose(x: burstReach * away * envelope,
-                    y: burstReach * 0.35 * random(piece, seed, 1) * envelope,
+        // Away from the middle, turned by the word's own angle
+        let reach = burstReach * manner.size * envelope
+        let x = away, y = 0.35 * random(piece, seed, 1)
+        return Pose(x: reach * (x * cos(manner.angle) + y * sin(manner.angle)),
+                    y: reach * (y * cos(manner.angle) - x * sin(manner.angle)),
                     scale: 1 + burstScale * envelope,
                     angle: 14 * .pi / 180 * random(piece, seed, 2) * envelope)
     }

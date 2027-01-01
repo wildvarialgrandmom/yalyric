@@ -60,7 +60,12 @@ class OverlayWindow: NSWindow {
     /// Titles and messages share the current line but never move.
     private var showsLyric = false
     private var seenBursts = 0
-    private var burst: (time: TimeInterval, seed: Int)?
+    private var burst: PulseMotion.Burst?
+    private var sinceBurst: TimeInterval = .infinity
+    /// Inside a burst passage, a line that just arrived waits for the next beat.
+    private var waiting: (since: TimeInterval, beat: Double)?
+    private var lineHasArrived = false
+    private var lineSeed: UInt64 = 0
 
     init() {
         let theme = ThemeManager.shared.theme
@@ -753,7 +758,7 @@ class OverlayWindow: NSWindow {
         let theme = ThemeManager.shared.theme
         view.show(.init(text: OverlayLayout.attributedText(label.stringValue, font: theme.currentLineFont,
                                                            letterSpacing: theme.letterSpacing),
-                        color: theme.textColor, em: theme.currentLineFontSize, letterSpacing: theme.letterSpacing),
+                        color: theme.textColor, em: theme.currentLineFontSize, letterSpacing: theme.letterSpacing, seed: lineSeed),
                   shadow: theme.textShadow)
         label.textColor = .clear
         label.shadow = nil
@@ -781,15 +786,31 @@ class OverlayWindow: NSWindow {
     }
 
     private func updateBurst(_ frame: AudioPulseFrame, dt: TimeInterval, strength: Double, reduceMotion: Bool) {
-        if let running = burst {
-            let time = running.time + dt
-            burst = time < 1 ? (time, running.seed) : nil
-        }
+        if let time = burst?.time { burst!.time = time + dt }
+        if let time = burst?.time, time >= 1 { burst = nil }
+        sinceBurst += dt
         let isNew = frame.burstCount > seenBursts
         seenBursts = frame.burstCount
-        guard isNew, ThemeManager.shared.theme.audioBurstEnabled, strength > 0,
+        let arrived = lineHasArrived
+        lineHasArrived = false
+        if !frame.isExploding || isNew {
+            waiting = nil
+        } else if arrived {
+            waiting = (0, frame.beat.rounded(.down))
+        }
+        var isDue = false
+        if let held = waiting {
+            waiting!.since += dt
+            // On the next beat, or soon if there is none to wait for
+            let onBeat = frame.groove > 0.1 ? frame.beat.rounded(.down) > held.beat : held.since > 0.15
+            isDue = (onBeat || held.since > 0.6) && sinceBurst >= PulseMotion.smallestGap
+            if isDue || held.since > 1.5 { waiting = nil }
+        }
+        guard isNew || isDue, ThemeManager.shared.theme.audioBurstEnabled, strength > 0,
               showsLyric, !isInterlude, isVisible, alphaValue > 0.5 else { return }
-        burst = (0, frame.burstCount)
+        let next = isNew ? PulseMotion.Burst(seed: frame.burstCount) : .small(seed: Int(truncatingIfNeeded: lineSeed))
+        burst = next
+        sinceBurst = 0
         guard !reduceMotion else { return }
 
         let theme = ThemeManager.shared.theme
@@ -802,8 +823,8 @@ class OverlayWindow: NSWindow {
                           y: bounds.maxY - layout.currentTop - label.bounds.height,
                           width: min(width, label.bounds.width), height: label.bounds.height)
         BurstWindow.show(around: convertToScreen(container.convert(text, to: nil)), color: theme.textColor,
-                         em: theme.currentLineFontSize, strength: CGFloat(min(1, strength + 0.2)),
-                         seed: frame.burstCount, over: self)
+                         em: theme.currentLineFontSize, strength: CGFloat(min(1, strength + 0.2) * next.size),
+                         sparks: Int(Double(BurstWindow.sparkCount) * next.size), seed: next.seed, over: self)
     }
 
     // MARK: - Interlude
@@ -868,8 +889,10 @@ class OverlayWindow: NSWindow {
 
     // MARK: - Lyrics Display
 
-    func updateLyrics(current: String, next: String, isLyric: Bool = true) {
+    /// - Parameter seed: decides how each word of this line moves
+    func updateLyrics(current: String, next: String, isLyric: Bool = true, seed: UInt64 = 0) {
         showsLyric = isLyric
+        lineSeed = seed
         let theme = ThemeManager.shared.theme
         let activeLabel = useA ? currentLabelA : currentLabelB
 
@@ -910,6 +933,7 @@ class OverlayWindow: NSWindow {
                 current, font: theme.currentLineFont, letterSpacing: theme.letterSpacing)
             showPulseText(in: incomingLabel)
             (incomingLabel === currentLabelA ? pulseViewA : pulseViewB)?.restartGain()
+            lineHasArrived = true
             resizeToFit(currentText: current, nextText: next, animated: theme.transitionStyle != .none)
 
             // Reset karaoke fill on the incoming label to start from 0

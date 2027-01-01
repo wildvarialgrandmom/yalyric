@@ -12,8 +12,9 @@ final class GrooveDetector {
     static let exitConfidence = 0.12
     static let enterAfter = 2.0
     static let exitAfter = 2.0
-    /// A beat that comes back within this many seconds is picked up again sooner.
-    static let memory = 15.0
+    /// A song keeps its tempo: one that comes back within this many seconds is
+    /// picked up again sooner, and its dotted relatives are taken for it.
+    static let memory = 60.0
 
     private let stepRate: Double
     private let capacity: Int
@@ -26,6 +27,13 @@ final class GrooveDetector {
     private var rivalFor = 0.0
     private var remembered: (period: Double, age: Double)?
     private var phaseErrors: [Double] = []
+    /// How far off the predicted beats have been lately, in beats. A wrong tempo
+    /// can repeat well, but its beats wander.
+    private var wander = 0.25
+    private var flips: [Double] = []  // seconds ago
+    private var wasBetween = false
+    static let steadyWander = 0.10
+    static let lostWander = 0.20
 
     private(set) var isGrooving = false
     /// 0...1, faded in and out.
@@ -108,7 +116,9 @@ final class GrooveDetector {
         var best = (lag: 0, score: -Double.infinity)
         for lag in shortest...longest {
             let l = Double(lag)
-            var score = (at(l) + at(2 * l)) / 2
+            // The beat itself counts most: at a beat and a half, a fast song repeats
+            // weakly, but strongly again at twice that, three beats on
+            var score = 0.7 * at(l) + 0.3 * at(2 * l)
             guard score > 0 else { continue }
             let octaves = log2(60 * stepRate / l / Self.likelyTempo)
             score *= exp(-0.5 * pow(octaves / 0.6, 2))
@@ -146,7 +156,7 @@ final class GrooveDetector {
             let related = abs(octaves - octaves.rounded()) < 0.06
             rivalFor = !related && rival > max(0.3, found * 1.5) ? rivalFor + interval : 0
             if abs(lag / stepRate / locked - 1) < 0.04 { period = locked + (lag / stepRate - locked) * 0.3 }
-            settle(confidence: rivalFor > 1.5 ? 0 : found, steady: true, interval: present < 0.5 ? interval * 2 : interval)
+            settle(confidence: rivalFor > 1.5 || wander > Self.lostWander ? 0 : found, steady: true, interval: present < 0.5 ? interval * 2 : interval)
             followPhase(lows: lows, mids: mids)
             return
         }
@@ -159,10 +169,10 @@ final class GrooveDetector {
         // The beat from a moment ago, or half or double it, is that beat again
         var isReturning = false
         if let old = remembered?.period {
-            let octaves = log2(lag / stepRate / old)
-            if abs(octaves) < 1.1, abs(octaves - octaves.rounded()) < 0.05 {
+            let ratio = lag / stepRate / old
+            if let related = [1, 2, 0.5, 1.5, 2.0 / 3, 0.75, 4.0 / 3].first(where: { abs(ratio / $0 - 1) < 0.035 }) {
                 isReturning = true
-                lag /= pow(2, octaves.rounded())
+                lag /= related
             }
         }
         let found = max(0, (at(lag) + at(2 * lag)) / 2 - background) * present
@@ -183,7 +193,7 @@ final class GrooveDetector {
                 remembered = period.map { ($0, 0) }
             }
         } else {
-            steadyFor = confidence >= Self.enterConfidence && steady ? steadyFor + interval : 0
+            steadyFor = confidence >= Self.enterConfidence && steady && wander < Self.steadyWander ? steadyFor + interval : 0
             if steadyFor >= (isReturning ? 0.75 : Self.enterAfter) {
                 isGrooving = true
                 weakFor = 0
@@ -224,6 +234,10 @@ final class GrooveDetector {
 
         var error = offset / lag - beat.truncatingRemainder(dividingBy: 1)
         error -= error.rounded()
+        // Exactly half a beat out is the accent moving to the off-beat, as punk
+        // drummers do all the time; anything else is being lost
+        wander += ((abs(error) > 0.42 ? 0.08 : abs(error)) - wander) * 0.25
+        if changesSides(error, period: period) { return }
         if isGrooving { phaseErrors.append(abs(error) * period) }
         if !isGrooving {
             beat += error
@@ -246,6 +260,30 @@ final class GrooveDetector {
         let share = on + off > 0 ? off / (on + off) : 0
         let found = min(1, max(0, (share - 0.55) / 0.25))
         offbeat += (found - offbeat) * 0.3
+    }
+
+    /// The strong beat landing now on a beat, now exactly between two, again and
+    /// again: the real beat is twice as fast.
+    /// - Returns: whether the locked beat was just replaced by that one.
+    private func changesSides(_ error: Double, period: Double) -> Bool {
+        let interval = Self.historySeconds / 24
+        flips = flips.map { $0 + interval }.filter { $0 < 5 }
+        let isBetween = abs(error) > 0.42
+        // While locked the count stays put, so a flip is a change of sides;
+        // before that the count follows at once, so every miss is one
+        if isGrooving ? isBetween != wasBetween : isBetween { flips.append(0) }
+        wasBetween = isBetween
+        guard flips.count >= 3, 120 / period <= Self.tempoRange.upperBound else { return false }
+        flips = []
+        if isGrooving {
+            self.period = period / 2
+            beat *= 2
+            wander = 0
+            phaseDisagreements = 0
+        } else {
+            remembered = (period / 2, 0)
+        }
+        return isGrooving
     }
 
     // MARK: - Helpers

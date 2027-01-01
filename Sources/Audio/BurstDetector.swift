@@ -9,6 +9,15 @@ final class BurstDetector {
     static let minimumRise = 4.0       // dB
     static let stopDepth = 12.0        // dB
     static let stopLength = 0.3
+    /// The band dropping out: this much quieter than the song's loud parts...
+    static let breakDepth = 6.0        // dB
+    /// ...for at least this long. Loud records are squeezed so flat that coming
+    /// back from a break is the only jump they have.
+    static let breakLength = 1.2
+    /// A passage goes on while the spectrum keeps opening up like this.
+    static let openEnough = 0.45
+    static let passageFade = 1.0
+    static let longestPassage = 15.0
 
     private let stepRate: Double
     private let recent: Int            // steps in "now"
@@ -27,7 +36,13 @@ final class BurstDetector {
     /// Gaps between drum hits are stops too; a real one is longer than those.
     private var gaps: [(end: Double, length: Double)] = []
     private var sinceStop = Double.infinity
+    /// How loud this song's loud parts are, from the last 30 seconds.
+    private var loud = -90.0
+    private var openness = 0.0
+    private var closedFor = 0.0
 
+    /// Whether the song is still in the passage its last burst opened.
+    private(set) var isExploding = false
     /// Rise of the latest burst in dB, for the log.
     private(set) var lastRise = 0.0
 
@@ -45,6 +60,10 @@ final class BurstDetector {
         soundFor = 0
         gaps = []
         sinceStop = .infinity
+        loud = -90
+        openness = 0
+        closedFor = 0
+        isExploding = false
     }
 
     /// - Parameters:
@@ -53,10 +72,6 @@ final class BurstDetector {
     ///   - bands: amplitude per frequency band
     func step(power value: Double, onset: Double, bands: [Float]) -> Bool {
         let dt = 1 / stepRate
-        elapsed += dt
-        sinceBurst += dt
-        sinceStop += dt
-
         power.append(value)
         if power.count > recent { power.removeFirst() }
         let level = Self.decibels(power.reduce(0, +) / Double(power.count))
@@ -67,6 +82,23 @@ final class BurstDetector {
         for i in decibels.indices {
             bandNow[i] += (decibels[i] - bandNow[i]) * (1 - exp(-dt / 0.04))
             bandBefore[i] += (bandNow[i] - bandBefore[i]) * (1 - exp(-dt / 2))
+        }
+
+        let wider = Double(zip(bandNow, bandBefore).filter { $0 - $1 >= 3 }.count) / Double(max(1, bands.count))
+        return step(level: level, instant: instant, onset: onset, wider: wider)
+    }
+
+    /// The decision itself, from loudness in dB, onset and the share of bands
+    /// that are clearly louder than over the last seconds.
+    func step(level: Double, instant: Double, onset: Double, wider: Double) -> Bool {
+        let dt = 1 / stepRate
+        elapsed += dt
+        sinceBurst += dt
+        sinceStop += dt
+        openness += (wider - openness) * (1 - exp(-dt / 0.7))
+        if isExploding {
+            closedFor = openness < Self.openEnough ? closedFor + dt : 0
+            if closedFor >= Self.passageFade || sinceBurst >= Self.longestPassage { isExploding = false }
         }
 
         defer {
@@ -83,6 +115,7 @@ final class BurstDetector {
             if Int(elapsed * 10) != Int((elapsed - dt) * 10) {
                 longLevels.append(level)
                 if longLevels.count > 300 { longLevels.removeFirst() }
+                loud = longLevels.sorted()[Int(Double(longLevels.count - 1) * 0.9)]
             }
         }
         guard levels.count > Int(stepRate) else { return false }
@@ -109,13 +142,12 @@ final class BurstDetector {
             gaps.removeAll { elapsed - $0.end > 8 }
         }
 
-        guard elapsed > Self.quietAfterReset, sinceBurst > Self.cooldown else { return false }
+        guard elapsed > Self.quietAfterReset, sinceBurst > Self.cooldown, !isExploding else { return false }
         // Cheapest first: this runs a hundred times a second
-        let wider = zip(bandNow, bandBefore).filter { $0 - $1 >= 3 }.count
-        guard wider * 2 >= bands.count else { return false }
+        guard wider >= 0.5 else { return false }
         let rise = level - usual
         let comesBack = elapsed > Self.quietAfterReset * 3 && sinceStop < 0.25 && instant > usual - 2
-        guard rise >= requiredRise || comesBack else { return false }
+        guard rise >= requiredRise || comesBack || endsBreak(level) else { return false }
         let pastOnsets = onsets.dropLast(recent).sorted()
         let strongest = pastOnsets[Int(Double(pastOnsets.count - 1) * 0.95)]
         let hit = max(onset, onsets.suffix(recent).max() ?? 0)
@@ -123,7 +155,18 @@ final class BurstDetector {
         sinceBurst = 0
         sinceStop = .infinity
         lastRise = rise
+        isExploding = true
+        openness = 1
+        closedFor = 0
         return true
+    }
+
+    /// Everything was quiet for a while and the whole band is back at once.
+    private func endsBreak(_ level: Double) -> Bool {
+        let length = Int(Self.breakLength * stepRate), ramp = recent + Int(0.1 * stepRate)
+        guard elapsed > Self.quietAfterReset * 3, level > loud - 2, levels.count > length + ramp else { return false }
+        let quiet = levels.dropLast(ramp).suffix(length).sorted()
+        return quiet[Int(Double(quiet.count - 1) * 0.9)] < loud - Self.breakDepth
     }
 
     /// Music that swings between quiet and loud anyway has to jump further.
@@ -138,9 +181,8 @@ final class BurstDetector {
     /// needed, share of bands wider, time since a stop.
     var summary: String {
         let usual = sortedPast.isEmpty ? 0 : sortedPast[Int(Double(sortedPast.count - 1) * 0.97)]
-        let wider = zip(bandNow, bandBefore).filter { $0 - $1 >= 3 }.count
-        return String(format: "%.1f %.1f %.1f %.2f %.2f", levels.last ?? 0, usual, requiredRise,
-                      Double(wider) / Double(max(1, bandNow.count)), min(99, sinceStop))
+        let wider = Double(zip(bandNow, bandBefore).filter { $0 - $1 >= 3 }.count) / Double(max(1, bandNow.count))
+        return String(format: "%.1f %.1f %.1f %.2f %.2f", levels.last ?? 0, usual, requiredRise, wider, min(99, sinceStop))
     }
 
     /// The first index whose value is not less than `value`.

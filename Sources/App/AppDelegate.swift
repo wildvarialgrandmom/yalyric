@@ -549,7 +549,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let isSynced = lyricsManager.currentLyrics?.isSynced ?? false
         forEachOverlay { $0.updateSource(lyricsManager.currentLyrics?.source, isSynced: isSynced) }
         menuBarController?.updateSource(lyricsManager.currentLyrics?.source, isSynced: isSynced)
-        forEachOverlay { $0.updateLyrics(current: currentLine, next: secondLine) }
+        let seed = PulseMotion.seed(track: track!.id, line: index)
+        forEachOverlay { $0.updateLyrics(current: currentLine, next: secondLine, seed: seed) }
         let isPlaying = playerManager.isPlaying
         forEachOverlay { $0.updateFill(syncEngine.lineFill, isPlaying: isPlaying) }
         menuBarController?.updateProgress(syncEngine.progress)

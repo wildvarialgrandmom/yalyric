@@ -119,6 +119,8 @@ struct Listening {
     var confidence = 0.0
     var offbeat = 0.0
     var loudestGroove = 0.0
+    /// Seconds spent in burst passages.
+    var exploding = 0.0
     /// Distance from the nearest true beat, in beats, over the last seconds.
     var beatErrors: [Double] = []
 
@@ -137,6 +139,7 @@ struct Listening {
                 case .grooveEnded: grooveEnd = now; grooveEnds += 1
                 }
             }
+            if engine.frame.isExploding { exploding += Double(chunk) / TestSong.rate }
             loudestGroove = max(loudestGroove, engine.frame.groove)
             if engine.groove.isGrooving {
                 tempo = engine.groove.tempo ?? 0
@@ -257,6 +260,35 @@ final class GrooveTests: XCTestCase {
         XCTAssertEqual(bursts.first ?? 0, 12.03, accuracy: 0.08)
     }
 
+    /// A record squeezed flat: every loud moment is equally loud.
+    func testBurstWhenTheBandReturnsFromABreak() {
+        var song = TestSong(seconds: 30)
+        song.rock(from: 0, to: 12, tempo: 172)
+        song.wall(0, 12, 0.12)
+        song.rock(from: 12, to: 14, tempo: 172, gain: 0.2)
+        song.rock(from: 14, to: 30, tempo: 172)
+        song.wall(14, 16, 0.12)
+        let heard = Listening(song)
+        XCTAssertEqual(heard.bursts.count, 1)
+        XCTAssertEqual(heard.bursts.first ?? 0, 14.03, accuracy: 0.1)
+        // Then it is simply loud again: the passage ends by itself
+        XCTAssertGreaterThan(heard.exploding, 1)
+        XCTAssertLessThan(heard.exploding, 6)
+    }
+
+    func testAPassageNeverLastsForever() {
+        let detector = BurstDetector(stepRate: 100)
+        var bursts = 0, exploding = 0
+        for i in 0..<4000 {
+            // Keeps opening up for half a minute
+            let late = i > 1000
+            if detector.step(level: late ? -20 : -40, instant: late ? -20 : -40, onset: i == 1001 ? 2 : 0.05, wider: late ? 1 : 0) { bursts += 1 }
+            if detector.isExploding { exploding += 1 }
+        }
+        XCTAssertEqual(bursts, 1)
+        XCTAssertEqual(Double(exploding), BurstDetector.longestPassage * 100, accuracy: 20)
+    }
+
     func testBurstAfterASuddenStop() {
         var song = TestSong(seconds: 16)
         let beat = 60.0 / 180
@@ -301,9 +333,20 @@ final class GrooveTests: XCTestCase {
         let even = PulseMotion.groove(piece: 0, of: 8, beat: 0.5, offbeat: 1)
         let odd = PulseMotion.groove(piece: 1, of: 8, beat: 0.5, offbeat: 1)
         XCTAssertEqual(even.y, PulseMotion.hop, accuracy: 0.001)
-        XCTAssertEqual(odd.y, 0, accuracy: 0.001)
-        XCTAssertEqual(PulseMotion.groove(piece: 1, of: 8, beat: 1.5, offbeat: 1).y, PulseMotion.hop, accuracy: 0.001)
+        XCTAssertLessThan(odd.y, PulseMotion.hop / 4)
+        XCTAssertGreaterThan(PulseMotion.groove(piece: 1, of: 8, beat: 1.5, offbeat: 1).y, PulseMotion.hop * 0.75)
         XCTAssertEqual(PulseMotion.groove(piece: 0, of: 8, beat: 0.5, offbeat: 0).y, 0, accuracy: 0.001)
+    }
+
+    func testWordsStayOnTheBeatForAWholeSong() {
+        for manner in PulseMotion.manners(count: 20, seed: 5) {
+            // Ten minutes at 172 BPM: the swing still peaks within its own small delay
+            let peak = stride(from: 1719.5, through: 1720.5, by: 0.01).max {
+                PulseMotion.groove(piece: 0, of: 8, beat: $0, offbeat: 0, manner: manner).y
+                    < PulseMotion.groove(piece: 0, of: 8, beat: $1, offbeat: 0, manner: manner).y
+            }!
+            XCTAssertEqual(peak, 1720, accuracy: PulseMotion.phaseSpread * 2 + 0.02)
+        }
     }
 
     func testNothingFlickers() {

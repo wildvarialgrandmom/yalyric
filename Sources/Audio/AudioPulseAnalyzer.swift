@@ -20,6 +20,8 @@ struct AudioPulseFrame: Equatable {
     var offbeat: Double = 0
     /// 1 right after a burst, fading over a few seconds.
     var excitement: Double = 0
+    /// The song is in a passage that stays explosive, not just one hit.
+    var isExploding = false
     /// Goes up by one with every burst.
     var burstCount = 0
 

@@ -8,7 +8,7 @@ final class BurstWindow: NSWindow {
     static let sparkCount = 16
 
     /// - Parameter text: the lyric line's text, in screen coordinates
-    static func show(around text: NSRect, color: NSColor, em: CGFloat, strength: CGFloat, seed: Int, over parent: NSWindow) {
+    static func show(around text: NSRect, color: NSColor, em: CGFloat, strength: CGFloat, sparks: Int = sparkCount, seed: Int, over parent: NSWindow) {
         let reach = em * 3.2
         let window = BurstWindow(contentRect: text.insetBy(dx: -reach, dy: -reach),
                                  styleMask: [.borderless], backing: .buffered, defer: false)
@@ -26,7 +26,7 @@ final class BurstWindow: NSWindow {
         // Behind the words, so they stay readable
         parent.addChildWindow(window, ordered: .below)
         if let layer = view.layer {
-            draw(in: layer, textSize: text.size, color: color.cgColor, em: em, strength: strength, seed: seed)
+            draw(in: layer, textSize: text.size, color: color.cgColor, em: em, strength: strength, sparks: sparks, seed: seed)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.05) { [weak parent] in
             parent?.removeChildWindow(window)
@@ -37,7 +37,7 @@ final class BurstWindow: NSWindow {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    private static func draw(in layer: CALayer, textSize: CGSize, color: CGColor, em: CGFloat, strength: CGFloat, seed: Int) {
+    private static func draw(in layer: CALayer, textSize: CGSize, color: CGColor, em: CGFloat, strength: CGFloat, sparks: Int, seed: Int) {
         let centre = CGPoint(x: layer.bounds.midX, y: layer.bounds.midY)
         func ellipse(_ width: CGFloat, _ height: CGFloat) -> CGPath {
             CGPath(ellipseIn: CGRect(x: centre.x - width / 2, y: centre.y - height / 2, width: width, height: height), transform: nil)
@@ -64,8 +64,8 @@ final class BurstWindow: NSWindow {
         animate(ring, "lineWidth", from: em * 0.11, to: 0.5)
         animate(ring, "opacity", from: 0.55 * strength, to: 0)
 
-        for i in 0..<sparkCount {
-            let angle = (Double(i) + 0.4 * PulseMotion.random(i, seed, 3)) / Double(sparkCount) * 2 * .pi
+        for i in 0..<sparks {
+            let angle = (Double(i) + 0.4 * PulseMotion.random(i, seed, 3)) / Double(sparks) * 2 * .pi
             let far = 0.85 + 0.15 * PulseMotion.random(i, seed, 4)
             let size = em * CGFloat(0.09 + 0.035 * PulseMotion.random(i, seed, 5))
             let direction = CGPoint(x: cos(angle), y: sin(angle))

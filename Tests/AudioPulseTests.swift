@@ -81,13 +81,52 @@ final class AudioPulseTests: XCTestCase {
         XCTAssertTrue(PulseMotion.lifts(count: 0, bands: full).isEmpty)
     }
 
-    func testPiecesAreCharactersInCJKAndWordsElsewhere() {
-        XCTAssertEqual(PulseMotion.pieceStarts(in: "夜空に"), [0, 1, 2])
-        XCTAssertEqual(PulseMotion.pieceStarts(in: "don't stop, now"), [0, 6, 12])
-        XCTAssertEqual(PulseMotion.pieceStarts(in: "夜🌙fly"), [0, 1, 3])
-        XCTAssertEqual(PulseMotion.pieceStarts(in: "「夜」"), [0])
-        XCTAssertEqual(PulseMotion.pieceStarts(in: "♪"), [0])
-        XCTAssertEqual(PulseMotion.pieceStarts(in: ""), [])
+    func testLinesAreCutIntoWords() {
+        XCTAssertEqual(PulseMotion.wordStarts(in: "don't stop, now"), [0, 6, 12])
+        XCTAssertEqual(PulseMotion.wordStarts(in: "a well-known (old) song!"), [0, 2, 13, 19])
+        XCTAssertEqual(PulseMotion.wordStarts(in: "fly 🌙 high"), [0, 4, 7])
+        XCTAssertEqual(PulseMotion.wordStarts(in: "今天天气很好").prefix(3), [0, 2, 4])
+        XCTAssertEqual(PulseMotion.wordStarts(in: "「夜」"), [0])
+        XCTAssertEqual(PulseMotion.wordStarts(in: "♪"), [0])
+        XCTAssertEqual(PulseMotion.wordStarts(in: ""), [])
+        let japanese = PulseMotion.wordStarts(in: "東京の夜は明るい。")
+        XCTAssertEqual(japanese.prefix(2), [0, 2])
+        XCTAssertLessThan(japanese.count, 8)
+    }
+
+    func testEveryWordHasItsOwnManner() {
+        let seed = PulseMotion.seed(track: "abc", line: 3)
+        XCTAssertEqual(PulseMotion.manners(count: 9, seed: seed), PulseMotion.manners(count: 9, seed: seed))
+        XCTAssertFalse(PulseMotion.manners(count: 9, seed: seed) == PulseMotion.manners(count: 9, seed: PulseMotion.seed(track: "abc", line: 4)))
+        let many = (0..<2000).flatMap { PulseMotion.manners(count: 5, seed: PulseMotion.seed(track: "abc", line: $0)) }
+        func check(_ values: [Double], _ mean: Double, _ spread: Double) {
+            let found = values.reduce(0, +) / Double(values.count)
+            let deviation = (values.reduce(0) { $0 + ($1 - found) * ($1 - found) } / Double(values.count)).squareRoot()
+            XCTAssertEqual(found, mean, accuracy: spread * 0.05)
+            XCTAssertEqual(deviation, spread * 0.88, accuracy: spread * 0.04)  // cutting at two deviations narrows it
+            XCTAssertLessThan(values.map { abs($0 - mean) }.max()!, spread * 2.0001)
+        }
+        check(many.map(\.angle), 0, PulseMotion.angleSpread)
+        check(many.map(\.rate), 1, PulseMotion.rateSpread)
+        check(many.map(\.size), 1, PulseMotion.sizeSpread)
+        check(many.map(\.phase), 0, PulseMotion.phaseSpread)
+    }
+
+    func testWordsNeverTouchOrLeave() {
+        let halves = [30.0, 8, 55, 20, 12]
+        var rest: [Double] = [], edge = 0.0
+        for half in halves { rest.append(edge + half); edge += half * 2 + 4 }
+        let still = PulseMotion.keepApart(rest: rest, halves: halves, shifts: [0, 0, 0, 0, 0], growth: [0, 0, 0, 0, 0], low: -12, high: edge)
+        XCTAssertEqual(still.shifts.map(abs).max()!, 0, accuracy: 1e-9)
+        for seed in 0..<200 {
+            let shifts = halves.indices.map { 40 * PulseMotion.random($0, seed, 1) }
+            let growth = halves.indices.map { 6 + 6 * PulseMotion.random($0, seed, 2) }
+            let placed = PulseMotion.keepApart(rest: rest, halves: halves, shifts: shifts, growth: growth, low: -12, high: edge + 8)
+            let left = halves.indices.map { rest[$0] + placed.shifts[$0] - halves[$0] - growth[$0] * placed.growth }
+            let right = halves.indices.map { rest[$0] + placed.shifts[$0] + halves[$0] + growth[$0] * placed.growth }
+            XCTAssertTrue(zip(right, left.dropFirst()).allSatisfy { $0 <= $1 + 1e-6 })
+            XCTAssertTrue(left[0] >= -12 - 1e-6 && right[4] <= edge + 8 + 1e-6)
+        }
     }
 
     func testRingKeepsTheNewestSamplesAndMixesToMono() {
